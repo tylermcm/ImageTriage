@@ -1031,6 +1031,33 @@ class PhotoModel(QAbstractListModel):
         self._bump()
         self.undoChanged.emit()
 
+    @Slot(str, str)
+    def add_beside(self, beside: str, path: str) -> None:
+        """Put a file the app has just made (a frame saved from a clip) in the list right after ``beside``, without reading the folder
+        again. Sorted by name or date it stays there too: it is named after the clip and has the clip's file times."""
+        from ..models import ImageRecord
+
+        if not path or self._row_of_path_any(path):
+            return
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return
+        record = ImageRecord(path=path, name=os.path.basename(path), size=stat.st_size, modified_ns=stat.st_mtime_ns,
+                             primary_size=stat.st_size, primary_modified_ns=stat.st_mtime_ns)
+        row = self._rows_of([record])[0]
+        key = _path_key(beside)
+        at = next((i + 1 for i, r in enumerate(self._all) if _path_key(r["path"]) == key), len(self._all))
+        self._all.insert(at, row)
+        self._row_of_path = self._row_of_key = None
+        self._rebuild()
+        self.countsChanged.emit()
+        self._bump()
+
+    def _row_of_path_any(self, path: str) -> bool:
+        key = _path_key(path)
+        return any(_path_key(r["path"]) == key for r in self._all)
+
     @Slot()
     def reload(self) -> None:
         """Read the open folder again (after files came back or went away)."""

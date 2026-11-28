@@ -1,4 +1,5 @@
-"""What the grid and the viewer show about a video clip: its length ("0:34" on its card), size and frame rate.
+"""What the grid and the viewer show about a video clip: its length ("0:34" on its card), size and frame rate; and, for the viewer's
+Frames mode, its frames one at a time (``frameUrl``), where its keyframes are, the trim each clip has, and Save frame.
 
 Known clips answer at once (``video.info_cache``, filled by the thumbnail grab and kept between runs). An unknown one is probed on a
 worker, two at a time, and ``revision`` goes up when its answer is in, so the cards showing it look again.
@@ -7,10 +8,117 @@ from __future__ import annotations
 
 import os
 import threading
+import atexit
+import hashlib
+import tempfile
+from pathlib import Path
 
-from PySide6.QtCore import Property, QObject, QRunnable, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QRunnable, QThreadPool, QTimer, QUrl, Signal, Slot
 
-from ..video import format_duration, info_cache, probe
+from ..video import format_duration, grab_frame, info_cache, probe
+from ..video_index import read_index
+
+# ---- single frames for the Frames strip -----------------------------------------------------------------------------------------------
+# Each frame the strip shows is grabbed on a worker (three at a time) into a small JPEG under the app's data folder and shown from there
+# as a plain file. Not an image provider: QML asks a Python provider for asynchronous images from its loader thread, and that thread
+# then waits on the interpreter the main thread holds (a deadlock as soon as a Python call makes such an image).
+_FRAME_POOL: QThreadPool | None = None
+
+
+def _frame_pool() -> QThreadPool:
+    global _FRAME_POOL
+    if _FRAME_POOL is None:
+        _FRAME_POOL = QThreadPool()
+        _FRAME_POOL.setMaxThreadCount(3)
+        atexit.register(_drain_frames)          # a grab still running while Python shuts down crashes it
+    return _FRAME_POOL
+
+
+def _drain_frames() -> None:
+    if _FRAME_POOL is not None:
+        _FRAME_POOL.clear()
+        _FRAME_POOL.waitForDone(5000)
+
+
+def frames_dir() -> Path:
+    from ..scan_cache import app_data_root
+
+    return app_data_root() / "clip_frames"
+
+
+def _frame_file(folder: Path, path: str, ms: int, longest: int) -> Path:
+    try:
+        stat = os.stat(path)
+        stamp = f"{stat.st_size}|{stat.st_mtime_ns}"
+    except OSError:
+        stamp = ""
+    digest = hashlib.sha1(f"{os.path.normcase(path)}|{stamp}|{ms}|{longest}".encode("utf-8", "surrogatepass")).hexdigest()
+    return folder / digest[:2] / f"{digest}.jpg"
+
+
+class _FrameGrab(QRunnable):
+    def __init__(self, service: "ClipService", key: tuple, target: Path) -> None:
+        super().__init__()
+        self.service, self.key, self.target = service, key, target
+
+    def run(self) -> None:
+        path, ms, longest = self.key
+        ok = False
+        try:
+            image = grab_frame(path, ms, longest=longest).image
+            if not image.isNull():
+                self.target.parent.mkdir(parents=True, exist_ok=True)
+                part = self.target.with_suffix(".part")
+                ok = image.save(str(part), "JPEG", 86)
+                if ok:
+                    os.replace(part, self.target)
+        except Exception:
+            ok = False
+        self.service._frame_ready.emit(self.key, ok)
+
+
+def frame_photo_path(clip: str, frame: int, fmt: str) -> Path:
+    """Where Save frame puts frame ``frame`` of ``clip``: beside it, named after it ("C0042_frame0298.jpg"), so it sorts right after the
+    clip in the grid; "-2", "-3" … when that name is taken."""
+    clip_path = Path(clip)
+    suffix = ".tif" if fmt.lower() in ("tif", "tiff") else ".jpg"
+    base = f"{clip_path.stem}_frame{frame:04d}"
+    target = clip_path.with_name(base + suffix)
+    n = 2
+    while target.exists():
+        target = clip_path.with_name(f"{base}-{n}{suffix}")
+        n += 1
+    return target
+
+
+def save_frame(clip: str, ms: int, frame: int, fmt: str) -> str:
+    """Grab the frame at ``ms`` at full size and write it beside the clip; its file times are the clip's, so it stays with it when the
+    grid is sorted by date. Answers the new file's path; raises OSError when the frame cannot be read or written."""
+    grabbed = grab_frame(clip, ms, longest=0)
+    if grabbed.image.isNull():
+        raise OSError(grabbed.info.error or "The frame could not be read from the clip.")
+    target = frame_photo_path(clip, frame, fmt)
+    tiff = target.suffix == ".tif"
+    if not grabbed.image.save(str(target), "TIFF" if tiff else "JPEG", -1 if tiff else 95):
+        raise OSError(f"{target.name} could not be written.")
+    try:
+        stat = os.stat(clip)
+        os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    except OSError:
+        pass
+    return str(target)
+
+
+class _SaveFrame(QRunnable):
+    def __init__(self, service: "ClipService", clip: str, ms: int, frame: int, fmt: str) -> None:
+        super().__init__()
+        self.service, self.clip, self.ms, self.frame, self.fmt = service, clip, ms, frame, fmt
+
+    def run(self) -> None:
+        try:
+            self.service._saved.emit(self.clip, save_frame(self.clip, self.ms, self.frame, self.fmt), "")
+        except Exception as error:
+            self.service._saved.emit(self.clip, "", str(error) or "The frame could not be saved.")
 
 
 class _Probe(QRunnable):
@@ -28,7 +136,14 @@ class _Probe(QRunnable):
 
 class ClipService(QObject):
     revisionChanged = Signal()
+    trimChanged = Signal()
+    savingChanged = Signal()
+    frameSaved = Signal(str, str)              # the clip, the photo saved from it
+    frameFailed = Signal(str)                  # why it could not be saved
+    framesChanged = Signal()
     _probed = Signal(str, object)
+    _saved = Signal(str, str, str)
+    _frame_ready = Signal(object, bool)
 
     def __init__(self, parent: QObject | None = None, memory: bool = False) -> None:
         super().__init__(parent)
@@ -39,6 +154,19 @@ class ClipService(QObject):
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(2)
         self._probed.connect(self._arrived)
+        self._saved.connect(self._frame_done)
+        self._indexes: dict[str, object] = {}
+        self._trims: dict[str, tuple[int, int]] = {}
+        self._saving = 0
+        self._frames_dir = Path(tempfile.mkdtemp(prefix="clip-frames-")) if memory else frames_dir()
+        self._frame_files: dict[tuple, str] = {}
+        self._frame_asked: set[tuple] = set()
+        self._frame_rev = 0
+        self._frame_ready.connect(self._frame_arrived)
+        self._frame_bump = QTimer(self)
+        self._frame_bump.setSingleShot(True)
+        self._frame_bump.setInterval(60)         # a burst of frames arriving is one look again, not one per frame
+        self._frame_bump.timeout.connect(self._bump_frames)
         self._save = QTimer(self)
         self._save.setSingleShot(True)
         self._save.setInterval(2000)
@@ -88,6 +216,95 @@ class ClipService(QObject):
 
         return QUrl.fromLocalFile(path).toString() if path else ""
 
+    # -- Frames mode ----------------------------------------------------------------------------------------------------------------------
+    frameRevision = Property(int, lambda self: self._frame_rev, notify=framesChanged)
+
+    @Slot(str, int, int, result=str)
+    def frameUrl(self, path: str, ms: int, longest: int) -> str:
+        """The frame on show at ``ms``, at most ``longest`` pixels on its long side, as a file URL; "" until it has been grabbed (it is
+        then asked for, and ``frameRevision`` goes up when it is in)."""
+        if not path:
+            return ""
+        key = (path, int(ms), int(longest))
+        known = self._frame_files.get(key)
+        if known is not None:
+            return known
+        if key in self._frame_asked:
+            return ""
+        self._frame_asked.add(key)
+        target = _frame_file(self._frames_dir, path, key[1], key[2])
+        if target.is_file():
+            url = self._frame_files[key] = QUrl.fromLocalFile(str(target)).toString()
+            return url
+        _frame_pool().start(_FrameGrab(self, key, target))
+        return ""
+
+    def _frame_arrived(self, key, ok: bool) -> None:
+        if ok:
+            self._frame_files[key] = QUrl.fromLocalFile(str(_frame_file(self._frames_dir, *key))).toString()
+            self._frame_bump.start()
+
+    def _bump_frames(self) -> None:
+        self._frame_rev += 1
+        self.framesChanged.emit()
+
+    def _index(self, path: str):
+        if path not in self._indexes:
+            self._indexes[path] = read_index(path) if path else None
+        return self._indexes[path]
+
+    @Slot(str, result="QVariantList")
+    def keyframes(self, path: str) -> list:
+        """The keyframes' times in ms; empty when every frame is one (nothing to mark) or the container has no index we read."""
+        index = self._index(path)
+        if index is None or index.all_key:
+            return []
+        return [round(t, 1) for t in index.keyframes_ms]
+
+    @Slot(str, float, result=float)
+    def keyframeBefore(self, path: str, ms: float) -> float:
+        """Where a lossless cut that starts at ``ms`` starts: the keyframe at or before it (``ms`` itself when that is unknown)."""
+        index = self._index(path)
+        return float(index.keyframe_before(ms)) if index is not None else float(ms)
+
+    @Slot(str, result="QVariantMap")
+    def trim(self, path: str) -> dict:
+        """The clip's In and Out in ms (Out -1: the end), as Frames mode last left them this session."""
+        start, end = self._trims.get(path, (0, -1))
+        return {"in": start, "out": end}
+
+    @Slot(str, int, int)
+    def setTrim(self, path: str, start: int, end: int) -> None:
+        if not path:
+            return
+        if start <= 0 and end < 0:
+            self._trims.pop(path, None)
+        else:
+            self._trims[path] = (max(0, start), end)
+        self.trimChanged.emit()
+
+    saving = Property(bool, lambda self: self._saving > 0, notify=savingChanged)
+
+    @Slot(str, int, int, str)
+    def saveFrame(self, path: str, ms: int, frame: int, fmt: str) -> None:
+        """Save the frame at ``ms`` (frame number ``frame``, for its name) as a photo beside the clip, on a worker; ``frameSaved`` or
+        ``frameFailed`` says how it went."""
+        if not path:
+            return
+        self._saving += 1
+        self.savingChanged.emit()
+        self._pool.start(_SaveFrame(self, path, ms, frame, fmt))
+
+    def _frame_done(self, clip: str, photo: str, error: str) -> None:
+        self._saving = max(0, self._saving - 1)
+        self.savingChanged.emit()
+        if photo:
+            self.frameSaved.emit(clip, photo)
+        else:
+            self.frameFailed.emit(error)
+
     @Slot()
     def flush(self) -> None:
+        """At quit: keep what is known of the clips, and let the frame grabs still running finish (none may outlive the app)."""
         info_cache().save()
+        _drain_frames()

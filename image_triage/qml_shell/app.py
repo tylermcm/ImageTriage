@@ -345,6 +345,7 @@ def _run(args, state: dict) -> int:
 
     clips = ClipService(parent=app, memory=bool(args.mock))
     app.aboutToQuit.connect(clips.flush)
+    clips.frameSaved.connect(photos.add_beside)          # a frame saved as a photo joins the grid right after its clip
     context.setContextProperty("clips", clips)
     context.setContextProperty("collections", collections)
     context.setContextProperty("people", people)

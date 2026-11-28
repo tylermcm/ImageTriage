@@ -125,6 +125,14 @@ def grab_frame(path: str, position_ms: int = -1, longest: int = 0, timeout_ms: i
     timer.stop()
     player.stop()
     player.setSource(QUrl())
+    # The handlers above close over the player, the loop and the timer: left connected, they make cycles the garbage collector frees
+    # later, perhaps on another thread, where Qt cannot stop a timer of this one (a crash on a worker). Cut them, so all goes here.
+    for signal in (sink.videoFrameChanged, player.mediaStatusChanged, player.errorOccurred, timer.timeout):
+        try:
+            signal.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+    del frame_arrived, status_changed
     info = state.get("info") or ClipInfo()
     if "image" not in state:
         return Frame(QImage(), -1, ClipInfo(error=state.get("error") or "The clip took too long to read."))

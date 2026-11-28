@@ -69,11 +69,53 @@ FocusScope {
     // the burst this photo was taken in ({} for a photo taken on its own): its number, this photo's place in it and how many it has
     readonly property var burst: { void popout.bursts.revision; return shown && row >= 0 ? popout.bursts.info(row) : ({}) }
     readonly property bool loading: slow || popout.loading
-    readonly property bool barOff: popout.barHidden === true         // the action bar is put away (Tab, or the arrow at its end)
+    readonly property bool barOff: popout.barHidden === true || framing    // the action bar is put away (Tab, or the arrow at its end; Frames mode has none)
     readonly property real bh: barOff ? 0 : 64                       // what the bar and its gap take above the filmstrip
     // a video clip (photos.py `video`): it plays on the stage (VideoStage.qml) and a transport row sits just above the filmstrip
     readonly property bool isClip: cur.video === true
     readonly property real tvh: isClip ? 40 : 0
+    // Frames mode (T, or Frames on the transport row): the filmstrip becomes the whole clip, with drag handles to trim it (ClipStrip.qml)
+    // and the Clip panel on the right (In, Out, length; Save frame). Esc, Files or Done goes back to the files.
+    property bool framing: false
+    property real trimIn: 0
+    property real trimOut: 0
+    readonly property real clipLength: clipStage.duration > 0 ? clipStage.duration : 0
+    readonly property real trimEnd: trimOut > 0 ? trimOut : clipLength
+    readonly property int frameNo: Math.floor(clipStage.position / clipStage.frameMs + 0.001)
+    readonly property int frameTotal: Math.max(1, Math.round(clipLength / clipStage.frameMs))
+    property string frameFormat: "JPEG"
+    readonly property real sideW: rawPanel.visible ? rawPanel.width : clipPanel.visible ? clipPanel.width : 0
+    onCurPathChanged: framing = false
+    onFramingChanged: {
+        if (framing) { var t = clips.trim(curPath); trimIn = t["in"] || 0; trimOut = t["out"] > 0 ? t["out"] : 0 }
+    }
+    function setTrim(a, b) {
+        trimIn = Math.max(0, a); trimOut = b >= clipLength - 0.5 ? 0 : b
+        clips.setTrim(curPath, Math.round(trimIn), trimOut > 0 ? Math.round(trimOut) : -1)
+    }
+    function markIn() { var f = Math.floor(clipStage.position / clipStage.frameMs + 0.001); setTrim(Math.min(f * clipStage.frameMs, trimEnd - clipStage.frameMs), trimOut) }
+    function markOut() { var f = Math.floor(clipStage.position / clipStage.frameMs + 0.001) + 1; setTrim(trimIn, Math.max(trimIn + clipStage.frameMs, Math.min(clipLength, f * clipStage.frameMs))) }
+    // Frames mode plays the part kept: from In (or the playhead, when it is inside), stopping at Out
+    function playTrimmed() {
+        if (!clipStage.playing && (clipStage.position < trimIn - 1 || clipStage.position >= trimEnd - clipStage.frameMs)) clipStage.seek(trimIn + 1)
+        clipStage.toggle()
+    }
+    function saveFrame() {
+        if (!isClip || clips.saving) return
+        clipStage.pause()
+        clips.saveFrame(curPath, Math.round(frameNo * clipStage.frameMs + 1), frameNo, frameFormat)
+    }
+    Connections {
+        target: clipStage
+        function onPositionChanged() {
+            if (v.framing && clipStage.playing && v.trimOut > 0 && clipStage.position >= v.trimOut) { clipStage.pause(); clipStage.seek(v.trimOut - clipStage.frameMs + 1) }
+        }
+    }
+    Connections {
+        target: clips
+        function onFrameSaved(clip, photo) { popout.notice("Saved " + photo.replace(/^.*[\\/]/, "") + " beside the clip") }
+        function onFrameFailed(why) { popout.notice(why) }
+    }
     readonly property real dpr: Screen.devicePixelRatio
     readonly property int filmCenterRow: film.indexAt(film.contentX + film.width / 2, film.height / 2)     // which thumbnail is in the middle of the strip
 
@@ -262,11 +304,16 @@ FocusScope {
             else if (rawPanel.whiteBalancePicking) rawPanel.whiteBalancePicking = false
             else if (rawEditing && rawPanel.tool === "Mask" && rawEditor.maskEditor.tool) rawEditor.maskEditor.stop()
             else if (collOpen) collOpen = false
+            else if (framing) framing = false
             else close()
         }
-        else if (k === Qt.Key_Tab) popout.setBarHidden(!barOff)
-        // a clip: P plays and pauses (K is Keep, Space closes the viewer); , . or Shift+arrows step a frame; J L a second
-        else if (isClip && k === Qt.Key_P) clipStage.toggle()
+        else if (k === Qt.Key_Tab) { if (!framing) popout.setBarHidden(!barOff) }
+        // a clip: P plays and pauses (K is Keep, Space closes the viewer); , . or Shift+arrows step a frame; J L a second;
+        // T opens Frames mode, where I and O set In and Out at the playhead
+        else if (isClip && k === Qt.Key_P) { if (framing) playTrimmed(); else clipStage.toggle() }
+        else if (isClip && k === Qt.Key_T) { framing = !framing; if (framing) clipStage.pause() }
+        else if (framing && k === Qt.Key_I) markIn()
+        else if (framing && k === Qt.Key_O) markOut()
         else if (isClip && (k === Qt.Key_Comma || (k === Qt.Key_Left && (e.modifiers & Qt.ShiftModifier)))) clipStage.step(-1)
         else if (isClip && (k === Qt.Key_Period || (k === Qt.Key_Right && (e.modifiers & Qt.ShiftModifier)))) clipStage.step(1)
         else if (isClip && k === Qt.Key_J) clipStage.skip(-1)
@@ -336,7 +383,7 @@ FocusScope {
         objectName: "viewerPhotoStage"
         anchors.fill: parent
         anchors.leftMargin: v.photoPadding
-        anchors.rightMargin: v.photoPadding + (rawPanel.visible ? rawPanel.width : 0)
+        anchors.rightMargin: v.photoPadding + v.sideW
         anchors.topMargin: (v.zen ? 0 : 52) + v.photoPadding
         // comparing in a narrow window, the zoom pill sits a row higher (bar.pillLifted): the panes' name rows stay clear of it
         anchors.bottomMargin: v.zen ? v.photoPadding : v.fh + (v.barOff ? 30 : v.bh) + v.tvh + v.photoPadding + (v.comparing && bar.pillLifted ? 44 : 0)
@@ -354,7 +401,22 @@ FocusScope {
             visible: v.isClip && !v.comparing
             path: v.shown && v.isClip ? v.curPath : ""                       // a closed viewer, or a photo, lets the clip go (no sound left playing)
             fps: { if (!v.isClip) return 0; void clips.revision; return clips.info(v.curPath).fps || 0 }
-            TapHandler { onTapped: clipStage.toggle() }
+            TapHandler { onTapped: { if (v.framing) v.playTrimmed(); else clipStage.toggle() } }
+        }
+        Rectangle {   // Frames mode: which frame is on show, or which handle is being held
+            objectName: "viewerFrameLabel"
+            visible: v.framing && !v.comparing; z: 3
+            x: 12; y: 10; width: fl.implicitWidth + 20; height: 26; radius: 7; color: Qt.rgba(0, 0, 0, 0.55)
+            Row {
+                id: fl; x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 6
+                Rectangle { visible: clipStrip.holding !== ""; anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: 2; color: clipStrip.amber }
+                Text {
+                    color: "white"; font.pixelSize: 12
+                    text: clipStrip.holding === "in" ? "In \u00b7 frame " + clipStrip.inFrame + " \u00b7 " + v.timecode(clipStrip.timeOf(clipStrip.inFrame))
+                        : clipStrip.holding === "out" ? "Out \u00b7 frame " + (clipStrip.outFrame - 1) + " \u00b7 " + v.timecode(clipStrip.timeOf(clipStrip.outFrame - 1))
+                        : (clipStage.playing ? "Playing" : "Paused") + " \u00b7 frame " + v.frameNo + " of " + v.frameTotal
+                }
+            }
         }
         Flickable {
             id: pan
@@ -632,7 +694,7 @@ FocusScope {
         id: mini
         objectName: "viewerZoomNavigator"
         visible: v.zoomed && !v.comparing; z: 5
-        x: parent.width - (rawPanel.visible ? rawPanel.width : 0) - 20 - width
+        x: parent.width - v.sideW - 20 - width
         y: parent.height - (v.fh + 36 + v.bh) - height + v.controlsSlide
         width: 150; height: 100
         Rectangle { anchors.fill: parent; radius: 9; color: "black"; border.color: v.cLine; layer.enabled: true
@@ -813,7 +875,7 @@ FocusScope {
     // ---- the bottom: the action bar over the filmstrip ----
     Item {
         id: bottom
-        width: parent.width - (rawPanel.visible ? rawPanel.width : 0)
+        width: parent.width - v.sideW
         height: v.fh + 12 + 52 + v.tvh; anchors.bottom: parent.bottom; z: 4
         opacity: v.zen ? 0 : 1; enabled: !v.zen
         Behavior on opacity { NumberAnimation { duration: 300 } }
@@ -979,7 +1041,7 @@ FocusScope {
             parent: v
             z: 10
             visible: opacity > 0.01
-            opacity: v.barOff && !v.zen ? 1 : 0
+            opacity: v.barOff && !v.zen && !v.framing ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 220 } }
             width: restoreLabel.implicitWidth + 42; height: 30; x: zoomPill.x + zoomPill.width + 8; y: zoomPill.y
             Rectangle { anchors.fill: parent; radius: 7; color: sb.hovered ? v.cHover : v.cBtn; border.color: v.cLine }
@@ -1021,7 +1083,8 @@ FocusScope {
             Item {
                 id: scrub
                 objectName: "viewerClipScrub"
-                x: timeText.x + timeText.width + 8; width: parent.width - x - endText.width - muteBtn.width - 24; height: parent.height
+                visible: !v.framing                  // Frames mode: the strip below is the whole clip, to scrub on
+                x: timeText.x + timeText.width + 8; width: parent.width - x - endText.width - muteBtn.width - framesBtn.width - 36; height: parent.height
                 readonly property real frac: clipStage.duration > 0 ? clipStage.position / clipStage.duration : 0
                 Rectangle { id: track; anchors.verticalCenter: parent.verticalCenter; width: parent.width; height: 4; radius: 2; color: v.cLine }
                 Rectangle { anchors.verticalCenter: parent.verticalCenter; width: parent.width * scrub.frac; height: 4; radius: 2; color: theme.accent }
@@ -1042,8 +1105,24 @@ FocusScope {
             }
             Text {
                 id: endText
-                anchors.right: muteBtn.left; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
-                text: v.timecode(clipStage.duration); color: v.cFg3; font.pixelSize: 13; font.family: "Consolas"
+                x: v.framing ? timeText.x + timeText.width + 4 : scrub.x + scrub.width + 12; anchors.verticalCenter: parent.verticalCenter
+                text: (v.framing ? "/  " : "") + v.timecode(clipStage.duration); color: v.cFg3; font.pixelSize: 13; font.family: "Consolas"
+            }
+            Text {
+                visible: v.framing && x > endText.x + endText.width + 16
+                anchors.right: framesBtn.left; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
+                text: clipStrip.holding !== "" ? "The stage shows the frame under the handle" : "Drag a handle to trim \u00b7 hold it for single frames"
+                color: v.cFg3; font.pixelSize: 12
+            }
+            SButton {   // Frames mode on (T); in it, Save frame
+                id: framesBtn
+                objectName: v.framing ? "viewerSaveFrame" : "viewerFramesButton"
+                anchors.right: muteBtn.left; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                h: 30; hpad: 12
+                text: v.framing ? (clips.saving ? "Saving\u2026" : "Save frame") : "Frames  T"
+                variant: v.framing ? "primary" : "ghost"
+                enabled: !v.framing || !clips.saving
+                onClicked: { if (v.framing) v.saveFrame(); else { v.framing = true; clipStage.pause() } }
             }
             Rectangle {
                 id: muteBtn
@@ -1063,6 +1142,7 @@ FocusScope {
             objectName: "viewerFilmstrip"
             property real wheelRemainder: 0
             function scrollWheel(event) {
+                if (v.framing) { event.accepted = true; return }      // Frames mode: the strip is the clip, not the folder
                 var pixels = event.pixelDelta.x !== 0 ? event.pixelDelta.x : event.pixelDelta.y
                 var delta = pixels !== 0 ? pixels : event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y
                 var threshold = pixels !== 0 ? 40 : 120
@@ -1087,8 +1167,28 @@ FocusScope {
             readonly property int th: Math.round((v.fh - 16) / 1.25)
             readonly property int tw: Math.round(th * 1.5)
             readonly property int lift: Math.round(th * 0.1)
+            ClipStrip {
+                id: clipStrip
+                anchors.fill: parent; anchors.topMargin: 6
+                visible: v.framing
+                view: v
+                path: v.framing ? v.curPath : ""
+                duration: v.clipLength
+                fps: 1000 / clipStage.frameMs
+                aspect: { void clips.revision; var i = clips.info(v.curPath); return i.width > 0 && i.height > 0 ? i.width / i.height : 16 / 9 }
+                position: clipStage.position
+                keyframes: v.framing ? clips.keyframes(v.curPath) : []
+                trimIn: v.trimIn
+                trimOut: v.trimEnd
+                onSeekRequested: (ms) => clipStage.seek(ms)
+                onScrubStarted: clipStage.beginScrub()
+                onScrubEnded: clipStage.endScrub()
+                onTrimMoved: (a, b) => v.setTrim(a, b)
+                onFilesRequested: v.framing = false
+            }
             ListView {
                 id: film
+                visible: !v.framing
                 anchors.fill: parent; anchors.topMargin: 8
                 orientation: ListView.Horizontal
                 model: photos
@@ -1163,6 +1263,95 @@ FocusScope {
     }
 
     // ---- zoom pill and key hints, above the strip ----
+    // Frames mode's Clip panel: the trim as numbers, and Save frame
+    Rectangle {
+        id: clipPanel
+        objectName: "viewerClipPanel"
+        visible: v.shown && v.framing && v.isClip && !v.zen && !v.comparing
+        width: Math.min(v.width * 0.4, v.width <= 850 ? 282 : 340)
+        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.topMargin: 52
+        z: 6
+        color: v.cCard
+        Rectangle { width: 1; height: parent.height; color: v.cLine }
+        MouseArea { anchors.fill: parent; onWheel: (w) => { w.accepted = true } }
+        Text { x: 22; y: 18; text: "Clip"; color: v.cFg; font.pixelSize: 17; font.weight: Font.DemiBold }
+        Rectangle { y: 58; width: parent.width; height: 1; color: v.cLineSoft }
+        Column {
+            x: 22; y: 76; width: parent.width - 44; spacing: 10
+            Text { text: "TRIM"; color: v.cFg3; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
+            Row {
+                width: parent.width; spacing: 8
+                Repeater {
+                    model: [{ t: "In", ms: v.trimIn, amber: true, id: "In" }, { t: "Out", ms: v.trimEnd, amber: true, id: "Out" }, { t: "Length", ms: v.trimEnd - v.trimIn, amber: false, id: "Length" }]
+                    delegate: Rectangle {
+                        required property var modelData
+                        objectName: "viewerClip" + modelData.id
+                        property string value: v.timecode(modelData.ms)
+                        width: (parent.width - 16) / 3; height: 50; radius: 8; color: v.cS2; border.color: v.cLineSoft
+                        Text { x: 10; y: 7; text: parent.modelData.t; color: v.cFg3; font.pixelSize: 11 }
+                        Text { x: 8; y: 24; text: parent.value; color: parent.modelData.amber ? clipStrip.amber : v.cFg; font.pixelSize: 13; font.family: "Consolas"
+                               width: parent.width - 12; height: 18; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 9 }
+                    }
+                }
+            }
+            Text {
+                width: parent.width; wrapMode: Text.WordWrap; color: v.cFg2; font.pixelSize: 12; lineHeight: 1.2
+                text: "Drag the handles on the strip. Hold one to pick a single frame. I and O set them at the playhead."
+            }
+            SButton {
+                objectName: "viewerClipResetTrim"
+                visible: v.trimIn > 0 || v.trimOut > 0
+                text: "Keep the whole clip"; variant: "ghost"; h: 28; hpad: 10
+                onClicked: v.setTrim(0, v.clipLength)
+            }
+            Item { width: 1; height: 8 }
+            Text { text: "SAVE FRAME AS PHOTO"; color: v.cFg3; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
+            Text {
+                width: parent.width; wrapMode: Text.WordWrap; color: v.cFg; font.pixelSize: 13
+                text: { void clips.revision; var i = clips.info(v.curPath); return "Frame " + v.frameNo + (i.width ? " \u00b7 " + i.width + " \u00d7 " + i.height : "") }
+            }
+            Row {
+                spacing: 6
+                Repeater {
+                    model: ["JPEG", "TIFF"]
+                    delegate: Rectangle {
+                        required property string modelData
+                        readonly property bool on: v.frameFormat === modelData
+                        objectName: "viewerFrameFormat_" + modelData
+                        width: 64; height: 28; radius: 7
+                        color: on ? Qt.alpha(theme.accent, 0.2) : ffh.hovered ? v.cHover : v.cS2
+                        border.color: on ? Qt.alpha(theme.accent, 0.7) : v.cLineSoft
+                        Text { anchors.centerIn: parent; text: parent.modelData; color: v.cFg; font.pixelSize: 12 }
+                        HoverHandler { id: ffh; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: v.frameFormat = parent.modelData }
+                        Accessible.role: Accessible.RadioButton; Accessible.checked: on; Accessible.name: modelData
+                    }
+                }
+            }
+            SButton {
+                objectName: "viewerClipPanelSaveFrame"
+                text: clips.saving ? "Saving\u2026" : "Save frame"; variant: "primary"; h: 32; hpad: 14
+                enabled: !clips.saving
+                onClicked: v.saveFrame()
+            }
+            Text {
+                width: parent.width; wrapMode: Text.WordWrap; color: v.cFg3; font.pixelSize: 12; lineHeight: 1.2
+                text: "Full size, saved beside the clip and shown right after it in the grid, ready to cull and edit."
+            }
+        }
+        Rectangle { anchors.bottom: parent.bottom; anchors.bottomMargin: 64; width: parent.width; height: 1; color: v.cLineSoft }
+        Text {
+            x: 22; anchors.bottom: parent.bottom; anchors.bottomMargin: 24
+            text: ",  .  one frame  \u00b7  Esc  files"; color: v.cFg3; font.pixelSize: 12
+        }
+        SButton {
+            objectName: "viewerClipDone"
+            anchors.right: parent.right; anchors.rightMargin: 22; anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+            text: "Done"; variant: "primary"; h: 34; hpad: 18
+            onClicked: { v.framing = false; v.refocus() }
+        }
+    }
+
     RawEditorPanel {
         id: rawPanel
         objectName: "viewerRawEditorPanel"

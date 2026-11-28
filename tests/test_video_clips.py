@@ -159,3 +159,27 @@ def test_the_editor_does_not_open_a_clip(qapp):
     host = EditorHost(memory=True)
     host.openPath(str(LANDSCAPE))
     assert host.path in ("", None), "nothing opened for a clip"
+
+
+def test_keyframes_are_read_from_the_clips_index():
+    from image_triage.video_index import read_index
+
+    index = read_index(str(LANDSCAPE))
+    assert index.frame_count == 47 and [round(k) for k in index.keyframes_ms] == [0, 1001]
+    assert index.keyframe_before(1500) == 1001 and index.is_key(index.frame_at(1001)) and not index.is_key(3)
+    # B-frames (shown in another order than decoded) and an edit list: presentation times, as the player counts them
+    bframes = read_index(str(FIXTURES / "clip_bframes.mp4"))
+    assert bframes.frame_count == 50 and [round(k) for k in bframes.keyframes_ms] == [0, 400, 800, 1200, 1600]
+    assert [round(t) for t in bframes.frame_times_ms[:4]] == [0, 40, 80, 120]
+    assert read_index(str(FIXTURES / "missing.mp4")) is None and read_index("a.MTS") is None
+
+
+def test_a_saved_frame_is_named_after_its_clip_and_never_overwrites(tmp_path):
+    from image_triage.qml_shell.clips import frame_photo_path, save_frame
+
+    clip = str(shutil.copy(LANDSCAPE, tmp_path / "C0042.MP4"))
+    first = save_frame(clip, 1001 + 1, 24, "JPEG")
+    assert Path(first).name == "C0042_frame0024.jpg"
+    assert frame_photo_path(clip, 24, "JPEG").name == "C0042_frame0024-2.jpg"
+    assert Path(save_frame(clip, 500, 12, "TIFF")).name == "C0042_frame0012.tif"
+    assert Path(first).stat().st_mtime_ns == Path(clip).stat().st_mtime_ns, "it sorts with the clip by date"
