@@ -189,6 +189,7 @@ FocusScope {
     // The same as the Edit RAW (Edit) button: a RAW, or a JPEG, TIFF, PNG or WebP.
     function startEdit(path) {
         if (!shown || opening || curPath === "" || curPath !== path || rawEditor === null) return false
+        if (isClip) { framing = true; clipStage.pause(); return true }      // a clip's Edit (the quick viewer's Trim): Frames mode
         if (rawEditing) return true
         var picture = ["JPG", "JPEG", "JPE", "PNG", "TIF", "TIFF", "WEBP"].indexOf(String(cur.ext || "").toUpperCase()) >= 0
         if (cur.raw !== true && !picture) return true

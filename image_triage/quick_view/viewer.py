@@ -8,7 +8,7 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import Property, QObject, QSize, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QSize, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 
@@ -139,10 +139,10 @@ class QuickViewer(QObject):
     @Slot(str)
     def openPhoto(self, path: str) -> None:
         """Another photo opened while the window is up (macOS sends it as an event, not as a second launch): it and its folder."""
-        from ..formats import is_image_file_candidate
+        from ..formats import is_media_file_candidate
 
         path = os.path.abspath(path)
-        if not os.path.isfile(path) or not is_image_file_candidate(path):
+        if not os.path.isfile(path) or not is_media_file_candidate(path):
             return
         self._photos, self._index, self._listed, self._pending_step = [path], 0, False, 0
         self._show(0)
@@ -180,7 +180,7 @@ class QuickViewer(QObject):
 
     def _source(self) -> str:
         picture = self._picture()
-        if picture is None or picture.error:
+        if picture is None or picture.error or picture.kind == "video":
             return ""
         return "image://quick/" + next(n for n, t in self._ids.items() if t == self._token)
 
@@ -198,6 +198,15 @@ class QuickViewer(QObject):
     kind = Property(str, lambda self: self._picture().kind if self._picture() is not None else "", notify=changed)
     full = Property(bool, lambda self: self._full, notify=changed)
     library = Property(str, lambda self: self._library, notify=changed)
+
+    def _is_video(self) -> bool:
+        from ..formats import VIDEO_SUFFIXES, suffix_for_path
+
+        return suffix_for_path(self._photos[self._index]) in VIDEO_SUFFIXES
+
+    # a clip: the window plays it from its file (QuickClip.qml); `loading` is false at once, the player shows its first frame
+    video = Property(bool, _is_video, notify=changed)
+    mediaUrl = Property(str, lambda self: QUrl.fromLocalFile(self._photos[self._index]).toString() if self._is_video() else "", notify=changed)
 
     @Slot(int)
     def go(self, step: int) -> None:
@@ -221,7 +230,7 @@ class QuickViewer(QObject):
     def wantFull(self) -> None:
         """Zoomed past the screen size: the photo at its full size (a RAW's embedded preview is as large as it gets)."""
         picture = self._picture()
-        if self._full or picture is None or picture.image.isNull():
+        if self._full or picture is None or picture.image.isNull() or picture.kind == "video":
             return
         if max(picture.image.width(), picture.image.height()) >= max(picture.width, picture.height):
             return

@@ -111,6 +111,10 @@ def load(path: str, longest: int) -> Picture:
     """The photo at ``path``, at most ``longest`` pixels on its long side (0: as large as it comes)."""
     if not os.path.isfile(path):
         return Picture(QImage(), error="The photo is not there any more.")
+    from ..formats import VIDEO_SUFFIXES
+
+    if suffix_for_path(path) in VIDEO_SUFFIXES:
+        return Picture(QImage(), kind="video")          # a clip: the window plays it (QuickClip.qml); there is nothing to decode here
     try:
         render = saved_render(path)
         if render:
@@ -142,21 +146,23 @@ def _read_with_loader(path: str, longest: int) -> Picture:
 
 
 def folder_photos(path: str) -> list[str]:
-    """The photos in ``path``'s folder, in name order (numbers in names counted as numbers), one per shot: when a RAW and its JPEG
+    """The photos (and video clips) in ``path``'s folder, in name order (numbers in names counted as numbers), one per shot: when a RAW and its JPEG
     share a name, the one that was opened stays, and otherwise the JPEG (it is the quicker to show)."""
-    from ..formats import is_image_file_candidate
+    from ..formats import VIDEO_SUFFIXES, is_media_file_candidate
 
     folder = os.path.dirname(path)
     opened = os.path.normcase(os.path.abspath(path))
     try:
         with os.scandir(folder) as entries:
-            names = [e.name for e in entries if not e.name.startswith(".") and is_image_file_candidate(e.name) and e.is_file()]
+            names = [e.name for e in entries if not e.name.startswith(".") and is_media_file_candidate(e.name) and e.is_file()]
     except OSError:
         return [path]
     by_stem: dict[str, str] = {}
     for name in names:
         full = os.path.join(folder, name)
         stem = os.path.splitext(name)[0].casefold()
+        if suffix_for_path(name) in VIDEO_SUFFIXES:
+            stem = name.casefold()                       # a clip is its own: never one shot with the photo of the same name
         held = by_stem.get(stem)
         if held is None:
             by_stem[stem] = full

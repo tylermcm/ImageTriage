@@ -119,6 +119,7 @@ class FreezeAssetLayout:
             (str(ROOT / "image_triage" / "qml_shell" / "qml"), "lib/image_triage/qml_shell/qml"),
             # The quick viewer (a photo opened from the file manager) loads its one .qml file from beside its modules (quick_view.QML_FILE).
             (str(ROOT / "image_triage" / "quick_view" / "QuickView.qml"), "lib/image_triage/quick_view/QuickView.qml"),
+            (str(ROOT / "image_triage" / "quick_view" / "QuickClip.qml"), "lib/image_triage/quick_view/QuickClip.qml"),
             *_pocketdrop_include_files(),
             *_pip_include_files(),
             (str(CLI_CULLER_PACKAGE_ROOT), "aiculler"),

@@ -10,7 +10,7 @@ from image_triage.frozen_bootstrap import configure_frozen_dll_search
 
 configure_frozen_dll_search()
 
-from image_triage.formats import is_image_file_candidate
+from image_triage.formats import is_media_file_candidate
 
 
 def _configure_windows_app_identity() -> None:
@@ -35,10 +35,10 @@ def launch_target_from_argv(argv: Sequence[str]) -> str:
 
 
 def is_quick_view_launch_target(target: str) -> bool:
-    """Return whether a shell launch names a photo: the app then opens its folder with the grid on that photo."""
+    """Return whether a shell launch names a photo or a video clip: the app then opens its folder with the grid on it."""
 
     candidate = str(target or "").strip()
-    return bool(candidate and is_image_file_candidate(candidate) and Path(candidate).is_file())
+    return bool(candidate and is_media_file_candidate(candidate) and Path(candidate).is_file())
 
 
 def qml_argv_from_launch(argv: Sequence[str]) -> list[str]:

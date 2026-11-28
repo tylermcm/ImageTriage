@@ -343,3 +343,88 @@ def test_the_library_answers_whether_it_is_ready(qapp, tmp_path, monkeypatch):
         assert single_instance.library_ready(name) is True
     finally:
         process.kill()
+
+
+# ---- video clips --------------------------------------------------------------------------------------------------------------------------
+CLIP = Path(__file__).resolve().parent / "fixtures" / "clip_landscape.mp4"
+
+
+def find_item(win, name):
+    stack = [win.contentItem()]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == name:
+            return item
+        stack.extend(item.childItems())
+    return None
+
+
+def test_a_clip_launch_goes_to_the_viewer_and_the_folder_lists_clips_on_their_own(monkeypatch, tmp_path):
+    import shutil
+
+    from image_triage import main as entry
+
+    clip = Path(shutil.copy(CLIP, tmp_path / "GOPR0001.MP4"))
+    jpeg(tmp_path / "GOPR0001.JPG", 50, 40)
+    jpeg(tmp_path / "GOPR0002.JPG", 50, 40)
+    viewed = []
+    monkeypatch.setattr(quick_view, "run", lambda path: viewed.append(path) or 0)
+    monkeypatch.setattr(sys, "argv", ["ImageTriage.exe", str(clip)])
+    assert entry.main() == 0 and viewed == [os.path.abspath(clip)]
+    names = [Path(p).name for p in decode.folder_photos(str(clip))]
+    assert names == ["GOPR0001.JPG", "GOPR0001.MP4", "GOPR0002.JPG"], "a clip is never one shot with the photo of its name"
+    assert decode.load(str(clip), 1200).kind == "video" and quick_view.can_edit(str(clip)), "Trim: Frames mode in the library"
+
+
+def test_a_clip_plays_in_the_quick_viewer_and_the_arrows_go_on_to_the_photos(qapp, tmp_path, monkeypatch):
+    import shutil
+
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtTest import QTest
+
+    from image_triage.qml_shell import single_instance
+    from image_triage.quick_view.viewer import QuickViewer
+
+    monkeypatch.setattr(single_instance, "server_name", lambda: "it-quick-clip-test-" + tmp_path.name)
+    monkeypatch.setattr("image_triage.quick_view.viewer.warm_library_files", lambda *a: 0)
+    clip = Path(shutil.copy(CLIP, tmp_path / "C0001.MP4"))
+    jpeg(tmp_path / "C0002.jpg", 300, 200, "#00ff00")
+    launched = []
+    viewer = QuickViewer(str(clip), None, longest=1200, launcher=launched.append)
+    engine = QQmlApplicationEngine()
+    warnings = []
+    engine.warnings.connect(lambda items: warnings.extend(str(i.toString()) for i in items))
+    engine.addImageProvider("quick", viewer.provider)
+    engine.rootContext().setContextProperty("viewer", viewer)
+    viewer.start()
+    engine.load(quick_view.QML_FILE.as_uri())
+    win = engine.rootObjects()[0]
+    quick_view.place_window(win)
+    viewer.attach(win)
+    try:
+        assert wait_for(qapp, lambda: find_item(win, "quickViewClip") is not None and find_item(win, "quickViewClip").property("ready"))
+        player = find_item(win, "quickViewClip")
+        assert viewer.video and not viewer.loading and not player.property("playing"), "it opens paused"
+        assert 1900 <= player.property("duration") <= 2100
+        assert find_item(win, "quickViewTransport").isVisible()
+        assert find_item(win, "quickViewEdit").property("label") == "Trim"
+        QTest.keyClick(win, Qt.Key_Space)
+        assert wait_for(qapp, lambda: player.property("playing")), "Space plays a clip"
+        QTest.keyClick(win, Qt.Key_P)
+        assert wait_for(qapp, lambda: not player.property("playing")), "P pauses"
+        scrub = find_item(win, "quickViewScrub")
+        QTest.mouseClick(win, Qt.LeftButton, Qt.NoModifier, scrub.mapToScene(QPointF(scrub.width() / 2, scrub.height() / 2)).toPoint())
+        assert wait_for(qapp, lambda: abs(player.property("position") - player.property("duration") / 2) < 150), "the bar seeks"
+        viewer.openEditor()
+        assert launched[0][-4:] == ["--select", str(clip), "--edit", "--from-viewer"], "Trim: the library's viewer, in Frames mode"
+        assert wait_for(qapp, lambda: viewer.listed)
+        QTest.keyClick(win, Qt.Key_Right)
+        assert wait_for(qapp, lambda: not viewer.video and viewer.source != ""), "on to the photo"
+        assert wait_for(qapp, lambda: find_item(win, "quickViewClip") is None), "the player is let go (no sound left playing)"
+        assert not [w for w in warnings if "QuickClip" in w or "QuickView" in w], warnings
+    finally:
+        win.close()
+        viewer.shutdown()
+        engine.deleteLater()
+        pump(qapp, 0.1)

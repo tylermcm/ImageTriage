@@ -5,7 +5,7 @@ import QtQuick.Window
 // follows the library's viewer (its dark stage and glass bars). In a window the bar sits above the photo; full screen hides it until the
 // pointer moves. The photo fits the window (never enlarged); the wheel zooms about the
 // pointer, a double-click swaps fit and 100%, a drag moves a zoomed photo. Left and Right (and Space, Backspace, the mouse's side buttons)
-// go through the folder; Library (L) opens the full app on the photo, Edit (E) opens it there with the editor (loaded only then); F or F11 is full screen; Esc leaves full screen, then closes.
+// go through the folder (and its video clips: they play here, Space or P); Library (L) opens the full app on the photo, Edit (E) opens it there with the editor (loaded only then); F or F11 is full screen; Esc leaves full screen, then closes.
 Window {
     id: win
     objectName: "quickViewWindow"
@@ -100,17 +100,29 @@ Window {
             anchors.centerIn: parent; visible: viewer.loading && win.shown === "" && slow.done; text: "Opening " + viewer.name + "…"; color: win.cFg3; font.pixelSize: 14
             Timer { id: slow; property bool done: false; interval: 300; running: true; onTriggered: done = true }
         }
+        // a video clip: played here (QuickClip.qml, loaded only for a clip, so a photo never waits for Qt Multimedia)
+        Loader {
+            id: clipLoader
+            anchors.fill: parent
+            active: viewer.video
+            source: "QuickClip.qml"
+            z: 2
+            onLoaded: { item.win = win; item.url = Qt.binding(function () { return viewer.mediaUrl }) }
+            Connections { target: clipLoader.item; ignoreUnknownSignals: true; function onShown() { viewer.photoFrame() } }
+        }
         WheelHandler {
+            enabled: !viewer.video
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: (e) => win.zoomAt(win.scale * Math.pow(1.0015, e.angleDelta.y), e.x, e.y)
         }
         DragHandler {
-            target: null; enabled: win.zoom > 0
+            target: null; enabled: win.zoom > 0 && !viewer.video
             property real sx: 0; property real sy: 0
             onActiveChanged: if (active) { sx = win.panX; sy = win.panY }
             onTranslationChanged: { win.panX = sx + translation.x; win.panY = sy + translation.y; win.clampPan() }
         }
         TapHandler {
+            enabled: !viewer.video
             onDoubleTapped: (point) => { if (win.zoom > 0) { win.zoom = 0; win.panX = 0; win.panY = 0 } else win.zoomAt(1, point.position.x, point.position.y) }
         }
         TapHandler { acceptedButtons: Qt.BackButton; onTapped: viewer.go(-1) }
@@ -118,6 +130,11 @@ Window {
         HoverHandler { onPointChanged: win.poke() }
         Keys.onPressed: (e) => {
             var k = e.key
+            var c = viewer.video ? clipLoader.item : null
+            // a clip: Space or P plays and pauses, , and . step a frame (Space goes on to the next file for a photo)
+            if (c && (k === Qt.Key_Space || k === Qt.Key_P)) { c.toggle(); e.accepted = true; return }
+            if (c && (k === Qt.Key_Comma || k === Qt.Key_Period)) { c.step(k === Qt.Key_Comma ? -1 : 1); e.accepted = true; return }
+            if (viewer.video && (k === Qt.Key_Plus || k === Qt.Key_Equal || k === Qt.Key_Minus || k === Qt.Key_0 || k === Qt.Key_Z)) { e.accepted = true; return }
             if (k === Qt.Key_Right || k === Qt.Key_PageDown || k === Qt.Key_Space) viewer.go(1)
             else if (k === Qt.Key_Left || k === Qt.Key_PageUp || k === Qt.Key_Backspace) viewer.go(-1)
             else if (k === Qt.Key_Home) viewer.goTo(0)
@@ -151,18 +168,22 @@ Window {
                 width: parent.width; elide: Text.ElideRight; color: win.cFg3; font.pixelSize: 12
                 text: (viewer.count > 1 ? (viewer.index + 1) + " of " + viewer.count + "  ·  " : "") + viewer.folder
                       + (viewer.photoWidth > 0 ? "  ·  " + viewer.photoWidth + " × " + viewer.photoHeight : "")
+                      + (viewer.video && clipLoader.item && clipLoader.item.resolution.width > 0
+                         ? "  ·  " + clipLoader.item.resolution.width + " × " + clipLoader.item.resolution.height : "")
+                      + (viewer.video ? "  ·  video" : "")
                       + (viewer.kind === "edited" ? "  ·  with your edits" : viewer.kind === "embedded" ? "  ·  camera preview" : "")
             }
         }
         Row {
             id: right
             anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; spacing: 8
-            Text { anchors.verticalCenter: parent.verticalCenter; text: Math.round(win.scale * 100) + "%"; color: win.cFg3; font.pixelSize: 12; rightPadding: 6 }
+            Text { anchors.verticalCenter: parent.verticalCenter; visible: !viewer.video; text: Math.round(win.scale * 100) + "%"; color: win.cFg3; font.pixelSize: 12; rightPadding: 6 }
             Btn { label: win.full ? "Exit full screen" : "Full screen"; onClicked: win.toggleFull() }
             Btn {
                 objectName: "quickViewEdit"
                 visible: viewer.editable
-                label: viewer.library === "starting" && viewer.goingTo === "edit" ? "Opening the editor…" : "Edit"
+                label: viewer.library === "starting" && viewer.goingTo === "edit" ? (viewer.video ? "Opening Frames…" : "Opening the editor…")
+                     : viewer.video ? "Trim" : "Edit"
                 onClicked: viewer.openEditor()
             }
             Btn {
@@ -214,6 +235,7 @@ Window {
         property int step
         property bool shown
         width: 84; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.topMargin: 52
+        anchors.bottomMargin: viewer.video ? 52 : 0              // clear of a clip's transport
         visible: shown
         HoverHandler { id: sh; cursorShape: Qt.PointingHandCursor }
         TapHandler { onTapped: viewer.go(side.step) }

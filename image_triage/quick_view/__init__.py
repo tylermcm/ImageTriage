@@ -1,4 +1,6 @@
-"""The quick viewer: a photo opened from File Explorer (or Finder, or a file manager) shows at once, without the library.
+"""The quick viewer: a photo opened from File Explorer (or Finder, or a file manager) shows at once, without the library. So does a
+video clip: it opens paused on its first frame and plays in the window (QuickClip.qml, loaded only for a clip), and Trim opens it in the
+library's viewer in Frames mode.
 
 Starting the whole app for one photo took 2-3 seconds: every model, the full QML shell and a read of the folder. This window loads one
 small QML file and decodes the photo at screen size on a worker thread while the window is being made, so the photo is up in a fraction
@@ -53,11 +55,12 @@ EDITABLE_SUFFIXES = frozenset({".jpg", ".jpeg", ".jpe", ".png", ".tif", ".tiff",
 
 
 def can_edit(photo: str) -> bool:
-    """Whether the library's Edit takes ``photo``: a RAW, or a JPEG, TIFF, PNG or WebP (Viewer.qml's Edit RAW / Edit button)."""
-    from ..formats import RAW_SUFFIXES, suffix_for_path
+    """Whether the library's Edit takes ``photo``: a RAW, or a JPEG, TIFF, PNG or WebP (Viewer.qml's Edit RAW / Edit button); and a
+    video clip, which the library's viewer opens in Frames mode (Trim)."""
+    from ..formats import RAW_SUFFIXES, VIDEO_SUFFIXES, suffix_for_path
 
     suffix = suffix_for_path(photo)
-    return suffix in RAW_SUFFIXES or suffix in EDITABLE_SUFFIXES
+    return suffix in RAW_SUFFIXES or suffix in EDITABLE_SUFFIXES or suffix in VIDEO_SUFFIXES
 
 
 def full_app_command(photo: str, edit: bool = False) -> list[str]:
