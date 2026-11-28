@@ -16,6 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, QRunnable, QThreadPool, QTimer, QUrl, Signal, Slot
 
 from ..video import format_duration, grab_frame, info_cache, probe
+from ..video_cut import CUT_SUFFIXES, cut, trimmed_name
 from ..video_index import read_index
 
 # ---- single frames for the Frames strip -----------------------------------------------------------------------------------------------
@@ -134,6 +135,20 @@ class _Probe(QRunnable):
         self.service._probed.emit(self.path, info)
 
 
+class _Cut(QRunnable):
+    def __init__(self, service: "ClipService", clip: str, start: float, end: float, exact: bool) -> None:
+        super().__init__()
+        self.service, self.clip, self.start, self.end, self.exact = service, clip, start, end, exact
+
+    def run(self) -> None:
+        try:
+            target = trimmed_name(self.clip)
+            cut(self.clip, str(target), self.start, self.end, exact_start=self.exact, progress=lambda f: self.service._cut_progress.emit(f))
+            self.service._cut_done.emit(self.clip, str(target), "")
+        except Exception as error:
+            self.service._cut_done.emit(self.clip, "", str(error) or "The trimmed copy could not be made.")
+
+
 class ClipService(QObject):
     revisionChanged = Signal()
     trimChanged = Signal()
@@ -144,6 +159,11 @@ class ClipService(QObject):
     _probed = Signal(str, object)
     _saved = Signal(str, str, str)
     _frame_ready = Signal(object, bool)
+    trimExported = Signal(str, str)            # the clip, its trimmed copy
+    trimFailed = Signal(str)
+    cuttingChanged = Signal()
+    _cut_progress = Signal(float)
+    _cut_done = Signal(str, str, str)
 
     def __init__(self, parent: QObject | None = None, memory: bool = False) -> None:
         super().__init__(parent)
@@ -163,6 +183,11 @@ class ClipService(QObject):
         self._frame_asked: set[tuple] = set()
         self._frame_rev = 0
         self._frame_ready.connect(self._frame_arrived)
+        self._cut_mode = "fast"
+        self._cutting = False
+        self._cut_fraction = 0.0
+        self._cut_progress.connect(self._cut_moved)
+        self._cut_done.connect(self._cut_finished)
         self._frame_bump = QTimer(self)
         self._frame_bump.setSingleShot(True)
         self._frame_bump.setInterval(60)         # a burst of frames arriving is one look again, not one per frame
@@ -284,6 +309,58 @@ class ClipService(QObject):
         self.trimChanged.emit()
 
     saving = Property(bool, lambda self: self._saving > 0, notify=savingChanged)
+
+    # -- a trimmed copy -----------------------------------------------------------------------------------------------------------------
+    def trim_of(self, path: str) -> tuple[float, float] | None:
+        """(In, Out) in ms when the clip has been trimmed this session, else None (Out is the clip's end when it was not moved)."""
+        if path not in self._trims:
+            return None
+        start, end = self._trims[path]
+        if end < 0:
+            info = info_cache().get(path)
+            end = info.duration_ms if info is not None and info.duration_ms > 0 else 10 ** 9
+        return float(start), float(end)
+
+    @property
+    def exact_cut(self) -> bool:
+        return self._cut_mode == "exact"
+
+    cutMode = Property(str, lambda self: self._cut_mode, notify=cuttingChanged)
+    cutting = Property(bool, lambda self: self._cutting, notify=cuttingChanged)
+    cutProgress = Property(float, lambda self: self._cut_fraction, notify=cuttingChanged)
+
+    @Slot(str)
+    def setCutMode(self, mode: str) -> None:
+        if mode in ("fast", "exact") and mode != self._cut_mode:
+            self._cut_mode = mode
+            self.cuttingChanged.emit()
+
+    @Slot(str, result=bool)
+    def canCut(self, path: str) -> bool:
+        """Whether a trimmed copy can be made of the clip without re-encoding it (MP4 and MOV can; AVCHD's MTS, MKV and AVI cannot)."""
+        return bool(path) and Path(path).suffix.lower() in CUT_SUFFIXES and self._index(path) is not None
+
+    @Slot(str, float, float)
+    def exportTrim(self, path: str, start: float, end: float) -> None:
+        """Write the part from ``start`` to ``end`` (ms) beside the clip as a new file, on a worker; ``trimExported`` or ``trimFailed``."""
+        if not path or self._cutting:
+            return
+        self._cutting, self._cut_fraction = True, 0.0
+        self.cuttingChanged.emit()
+        self._pool.start(_Cut(self, path, start, end, self._cut_mode == "exact"))
+
+    def _cut_moved(self, fraction: float) -> None:
+        if fraction - self._cut_fraction >= 0.02 or fraction >= 1:
+            self._cut_fraction = fraction
+            self.cuttingChanged.emit()
+
+    def _cut_finished(self, clip: str, made: str, error: str) -> None:
+        self._cutting, self._cut_fraction = False, 0.0
+        self.cuttingChanged.emit()
+        if made:
+            self.trimExported.emit(clip, made)
+        else:
+            self.trimFailed.emit(error)
 
     @Slot(str, int, int, str)
     def saveFrame(self, path: str, ms: int, frame: int, fmt: str) -> None:

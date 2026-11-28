@@ -86,6 +86,8 @@ FocusScope {
     property string frameFormat: "JPEG"
     readonly property real sideW: rawPanel.visible ? rawPanel.width : clipPanel.visible ? clipPanel.width : 0
     onCurPathChanged: framing = false
+    readonly property bool canCut: framing && clips.canCut(curPath)
+    readonly property real keyBefore: canCut ? clips.keyframeBefore(curPath, trimIn) : trimIn
     onFramingChanged: {
         if (framing) { var t = clips.trim(curPath); trimIn = t["in"] || 0; trimOut = t["out"] > 0 ? t["out"] : 0 }
     }
@@ -115,6 +117,8 @@ FocusScope {
         target: clips
         function onFrameSaved(clip, photo) { popout.notice("Saved " + photo.replace(/^.*[\\/]/, "") + " beside the clip") }
         function onFrameFailed(why) { popout.notice(why) }
+        function onTrimExported(clip, made) { popout.notice("Saved " + made.replace(/^.*[\\/]/, "") + " beside the clip") }
+        function onTrimFailed(why) { popout.notice(why) }
     }
     readonly property real dpr: Screen.devicePixelRatio
     readonly property int filmCenterRow: film.indexAt(film.contentX + film.width / 2, film.height / 2)     // which thumbnail is in the middle of the strip
@@ -1276,8 +1280,14 @@ FocusScope {
         MouseArea { anchors.fill: parent; onWheel: (w) => { w.accepted = true } }
         Text { x: 22; y: 18; text: "Clip"; color: v.cFg; font.pixelSize: 17; font.weight: Font.DemiBold }
         Rectangle { y: 58; width: parent.width; height: 1; color: v.cLineSoft }
+        Flickable {
+            id: clipPanelScroll
+            x: 0; y: 59; width: parent.width; height: parent.height - 59 - 65
+            contentHeight: clipPanelBody.height + 34; clip: true
+            boundsBehavior: Flickable.StopAtBounds
         Column {
-            x: 22; y: 76; width: parent.width - 44; spacing: 10
+            id: clipPanelBody
+            x: 22; y: 17; width: parent.width - 44; spacing: 10
             Text { text: "TRIM"; color: v.cFg3; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
             Row {
                 width: parent.width; spacing: 8
@@ -1303,6 +1313,48 @@ FocusScope {
                 visible: v.trimIn > 0 || v.trimOut > 0
                 text: "Keep the whole clip"; variant: "ghost"; h: 28; hpad: 10
                 onClicked: v.setTrim(0, v.clipLength)
+            }
+            Item { width: 1; height: 8 }
+            Text { text: "EXPORT A TRIMMED COPY"; color: v.cFg3; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
+            Text {
+                visible: !v.canCut
+                width: parent.width; wrapMode: Text.WordWrap; color: v.cFg2; font.pixelSize: 12; lineHeight: 1.2
+                text: "A trimmed copy can be made of MP4 and MOV clips, without re-encoding them. Quick Export copies this one whole."
+            }
+            Repeater {
+                model: v.canCut ? ["fast", "exact"] : []
+                delegate: Rectangle {
+                    id: cutCard
+                    required property string modelData
+                    readonly property bool on: clips.cutMode === modelData
+                    objectName: "viewerCut_" + modelData
+                    width: parent.width; height: cutText.y + cutText.height + 12; radius: 9
+                    color: on ? Qt.alpha(theme.accent, 0.12) : cch.hovered ? v.cHover : v.cS2
+                    border.color: on ? Qt.alpha(theme.accent, 0.75) : v.cLineSoft
+                    Rectangle { x: 12; y: 13; width: 14; height: 14; radius: 7; color: "transparent"; border.width: cutCard.on ? 4 : 1.5
+                                border.color: cutCard.on ? theme.accent : v.cFg3 }
+                    Text { x: 36; y: 10; text: cutCard.modelData === "fast" ? "Fast cut" : "Exact cut"; color: v.cFg; font.pixelSize: 13; font.weight: Font.DemiBold }
+                    Text {
+                        id: cutText
+                        x: 36; y: 30; width: parent.width - 48; wrapMode: Text.WordWrap; color: v.cFg2; font.pixelSize: 12; lineHeight: 1.15
+                        text: cutCard.modelData === "fast"
+                              ? (v.keyBefore >= v.trimIn - 1 ? "Instant, no quality loss. Your In is a keyframe: it starts right there."
+                                 : "Instant, no quality loss. Starts on the keyframe before your In: " + v.timecode(v.keyBefore) + ", frame " + Math.round(v.keyBefore / clipStage.frameMs) + ".")
+                              : "Instant, no quality loss, and it starts on your In frame. A few older players show the frames before it."
+                    }
+                    HoverHandler { id: cch; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: clips.setCutMode(cutCard.modelData) }
+                    Accessible.role: Accessible.RadioButton; Accessible.checked: on; Accessible.name: modelData === "fast" ? "Fast cut" : "Exact cut"
+                }
+            }
+            SButton {
+                objectName: "viewerExportTrim"
+                visible: v.canCut
+                width: parent.width
+                text: clips.cutting ? "Exporting\u2026 " + Math.round(clips.cutProgress * 100) + "%" : "Export trimmed copy"
+                variant: "normal"; h: 34
+                enabled: !clips.cutting && v.trimEnd - v.trimIn >= 1
+                onClicked: clips.exportTrim(v.curPath, v.trimIn, v.trimEnd)
             }
             Item { width: 1; height: 8 }
             Text { text: "SAVE FRAME AS PHOTO"; color: v.cFg3; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
@@ -1338,6 +1390,7 @@ FocusScope {
                 width: parent.width; wrapMode: Text.WordWrap; color: v.cFg3; font.pixelSize: 12; lineHeight: 1.2
                 text: "Full size, saved beside the clip and shown right after it in the grid, ready to cull and edit."
             }
+        }
         }
         Rectangle { anchors.bottom: parent.bottom; anchors.bottomMargin: 64; width: parent.width; height: 1; color: v.cLineSoft }
         Text {

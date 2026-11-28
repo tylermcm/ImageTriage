@@ -17,9 +17,10 @@ import tempfile
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Property, QObject, Qt, QThreadPool, Signal, Slot
+from PySide6.QtCore import Property, QObject, QRunnable, Qt, QThreadPool, Signal, Slot
 
 from .. import export_pipeline as pipeline
+from ..formats import VIDEO_SUFFIXES
 from ..export_presets import BUILTIN_GROUPS, PresetStore
 
 DESTINATIONS = ("folder", "pocketdrop")
@@ -92,6 +93,35 @@ class QuickExportTask(pipeline.ExportApplyTask):
         super().run()
 
 
+class _ClipSignals(QObject):
+    done = Signal(object, object)            # written paths, (path, why) of those left out
+
+
+class _ClipCopies(QRunnable):
+    """Copies the clips into the export's folder: as they are, or trimmed (losslessly) when they were trimmed in Frames mode."""
+
+    def __init__(self, jobs: list[tuple[str, str, tuple | None]], exact: bool) -> None:
+        super().__init__()
+        self.jobs, self.exact = jobs, exact
+        self.signals = _ClipSignals()
+
+    def run(self) -> None:
+        from ..video_cut import copy_clip
+
+        written, failed = [], []
+        for path, folder, trim in self.jobs:
+            try:
+                written.append(copy_clip(path, folder, trim, self.exact))
+            except Exception as error:
+                failed.append((path, str(error) or error.__class__.__name__))
+        self.signals.done.emit(written, failed)
+
+
+def _count(photos: int, clips: int) -> str:
+    parts = ([f"{photos} photo{'s' if photos != 1 else ''}"] if photos else []) + ([f"{clips} clip{'s' if clips != 1 else ''}"] if clips else [])
+    return " and ".join(parts) or "nothing"
+
+
 class QuickExportModel(QObject):
     changed = Signal()
     sentToPocketDrop = Signal(int)          # how many copies were added: the window shows the PocketDrop panel
@@ -110,6 +140,9 @@ class QuickExportModel(QObject):
         self._toast_id = 0
         self._signals = None
         self._done = None
+        self._clips = None
+        self._clip_job = None
+        self._pending: tuple[list, list] | None = None
         saved = self._load()
         self._preset = saved.get("preset", DEFAULT_PRESET)
         self._dest = saved.get("dest", "folder") if saved.get("dest") in DESTINATIONS else "folder"
@@ -153,29 +186,38 @@ class QuickExportModel(QObject):
         return DEFAULT_PRESET if DEFAULT_PRESET in names else (names[0] if names else "")
 
     def _rows(self) -> list[dict]:
+        # photos: a video clip is not exported as a picture (it is copied, or trimmed, as a clip: `_clip_rows`)
+        return [r for r in self._scope() if not r.get("video")]
+
+    def _scope(self) -> list[dict]:
         if self._only:
             key = os.path.normcase(os.path.abspath(self._only))
             return [r for r in self._photos.all_rows() if os.path.normcase(os.path.abspath(r["path"])) == key][:1]
-        # photos: a video clip is not exported as a picture (it is copied or trimmed from the clip's own tools)
-        return [r for r in self._photos.scope_rows()[:SOURCE_LIMIT] if not r.get("video")]
+        return self._photos.scope_rows()[:SOURCE_LIMIT]
+
+    def _clip_rows(self) -> list[dict]:
+        return [r for r in self._scope() if r.get("video")]
+
+    def set_clips(self, clips) -> None:
+        """The clip service: what each clip was trimmed to in Frames mode, and fast or exact cut."""
+        self._clips = clips
 
     presets = Property("QVariantList", _presets, notify=changed)
     preset = Property(str, _current, notify=changed)
     dest = Property(str, lambda self: self._dest, notify=changed)
     busy = Property(bool, lambda self: self._busy, notify=changed)
     only = Property(str, lambda self: self._only, notify=changed)
-    count = Property(int, lambda self: len(self._rows()), notify=changed)
+    count = Property(int, lambda self: len(self._rows()) + len(self._clip_rows()), notify=changed)
 
     @Slot(result=str)
     def summary(self) -> str:
         """The line above the Export button: how many photos, and where their copies go."""
-        count = len(self._rows())
-        photos = "This photo" if self._only else f"{count} photo{'s' if count != 1 else ''}"
-        if not count:
+        rows = self._rows() + self._clip_rows()
+        if not rows:
             return "No photos to export."
+        photos = ("This clip" if rows[0].get("video") else "This photo") if self._only else _count(len(self._rows()), len(self._clip_rows()))
         if self._dest == "pocketdrop":
             return f"{photos} → PocketDrop, ready to send"
-        rows = self._rows()
         folders = {os.path.dirname(r["path"]) for r in rows}
         where = f"{Path(next(iter(folders))).name}{os.sep}{SUBFOLDER}" if len(folders) == 1 else f"an {SUBFOLDER} folder beside each"
         return f"{photos} → {where}"
@@ -216,30 +258,48 @@ class QuickExportModel(QObject):
     @Slot(result=bool)
     def run(self) -> bool:
         """Export the photos; False when there is nothing to export or an export is already running."""
-        rows = self._rows()
-        if self._busy or not rows:
+        rows, clip_rows = self._rows(), self._clip_rows()
+        if self._busy or not (rows or clip_rows):
             return False
-        count = len(rows)
-        noun = f"{count} photo{'s' if count != 1 else ''}"
+        noun = _count(len(rows), len(clip_rows))
         if self._memory:                                   # --mock: the sample photos have no files
             if self._toasts is not None:
                 self._toasts.push("success", f"Exported {noun}", f"{self._current()} (sample photos: nothing was written).")
             return True
         to_pocket = self._dest == "pocketdrop"
         folder = _new_pocketdrop_folder() if to_pocket else None
-        sources = [pipeline.ExportSource(r["path"], _file_name(r)) for r in rows]
-        task = QuickExportTask(sources, self.values(folder))
         self._busy = True
         self.changed.emit()
         if self._toasts is not None:
             self._toast_id = self._toasts.push("info", f"Exporting {noun}…", self._current(), seconds=0)
-        self._done = (lambda outcome: self._sent(outcome)) if to_pocket else (lambda outcome: self._exported(outcome))
+        report = self._sent if to_pocket else self._exported
+        # the clips are copied after the photos, into the same folders; one report for both
+        jobs = [(r["path"], str(folder) if folder is not None else os.path.join(os.path.dirname(r["path"]), SUBFOLDER),
+                 self._clips.trim_of(r["path"]) if self._clips is not None else None) for r in clip_rows]
+        exact = bool(self._clips is not None and self._clips.exact_cut)
+        self._done = lambda outcome: self._copy_clips(jobs, exact, list(outcome), list(self._left_out(outcome)), report)
+        if not rows:
+            self._copy_clips(jobs, exact, [], [], report)
+            return True
+        sources = [pipeline.ExportSource(r["path"], _file_name(r)) for r in rows]
+        task = QuickExportTask(sources, self.values(folder))
         self._signals = task.signals                      # kept: the task is deleted when it has run, and its signals must outlive it
         task.signals.progress.connect(self._progress, Qt.ConnectionType.QueuedConnection)
         task.signals.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         task.signals.failed.connect(self._failed, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(task)
         return True
+
+    def _copy_clips(self, jobs: list, exact: bool, written: list, failed: list, report) -> None:
+        if not jobs:
+            report(written, failed)
+            return
+        if self._toasts is not None:
+            self._toasts.update(self._toast_id, body=f"Copying {_count(0, len(jobs))}…")
+        job = self._clip_job = _ClipCopies(jobs, exact)
+        job.signals.done.connect(lambda more, bad: (setattr(self, "_clip_job", None), report(written + list(more), failed + list(bad))),
+                                 Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
 
     def _progress(self, current: int, total: int, message: str) -> None:
         if self._toasts is not None:
@@ -264,11 +324,10 @@ class QuickExportModel(QObject):
     def _left_out(self, outcome) -> tuple:
         return tuple(getattr(outcome, "failed", ()))
 
-    def _exported(self, outcome) -> None:
+    def _exported(self, written: list, failed: list) -> None:
         from .batch_model import _show_in_folder
 
         self._end()
-        written, failed = list(outcome), self._left_out(outcome)
         if self._toasts is not None:
             where = str(Path(written[0]).parent) if written else ""
             show = (lambda: _show_in_folder(written[0] if len(written) == 1 else where)) if where else None
@@ -276,17 +335,18 @@ class QuickExportModel(QObject):
                 self._toasts.push("warn", f"Exported {len(written)}, left out {len(failed)}", f"{Path(failed[0][0]).name}: {failed[0][1]}",
                                   "Show" if show else "", show, seconds=12.0)
             else:
-                self._toasts.push("success", f"Exported {len(written)} photo{'s' if len(written) != 1 else ''}",
+                clips = sum(1 for w in written if Path(w).suffix.lower() in VIDEO_SUFFIXES)
+                self._toasts.push("success", f"Exported {_count(len(written) - clips, clips)}",
                                   f"The files are in {where}." if where else "", "Show" if show else "", show, seconds=10.0)
         self._photos.reload()                              # the Export folder is new, or has new files
 
-    def _sent(self, outcome) -> None:
+    def _sent(self, written: list, failed: list) -> None:
         self._end()
-        written, failed = list(outcome), self._left_out(outcome)
         if written and self._pocket_drop is not None:
             self._pocket_drop.addPaths(written)
         if self._toasts is not None:
-            title = f"{len(written)} photo{'s' if len(written) != 1 else ''} ready in PocketDrop"
+            clips = sum(1 for w in written if Path(w).suffix.lower() in VIDEO_SUFFIXES)
+            title = f"{_count(len(written) - clips, clips).capitalize()} ready in PocketDrop"
             body = f"Left out {len(failed)}: {Path(failed[0][0]).name}: {failed[0][1]}" if failed else "Send them from the PocketDrop panel."
             self._toasts.push("warn" if failed else "success", title, body, seconds=10.0)
         if written:

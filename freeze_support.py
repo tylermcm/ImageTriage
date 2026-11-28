@@ -164,6 +164,7 @@ APP_FREEZE_INCLUDES = (
     "PySide6.QtMultimedia",
     "image_triage.video",
     "image_triage.video_index",
+    "image_triage.video_cut",
     "image_triage.qml_shell.clips",
     # The vendored editor engine (formerly the separately-packaged cli_editor/photo_terminal). editor_render.py imports it lazily
     # inside a function, so name it explicitly rather than relying on cx_Freeze's static import scan finding it.

@@ -162,6 +162,17 @@ def test_frames_mode_trims_with_handles_holds_for_single_frames_and_saves_a_fram
         from PIL import Image
         assert Image.open(saved).size == (160, 90), "full size"
 
+        # Export trimmed copy: lossless, beside the clip, and into the grid after it
+        clips.trimExported.connect(photos.add_beside)
+        assert find(window, "viewerCut_fast").isVisible() and find(window, "viewerCut_exact").isVisible()
+        exact = find(window, "viewerCut_exact")
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, exact.mapToScene(QPointF(exact.width() / 2, 12)).toPoint())
+        assert clips.property("cutMode") == "exact"
+        button = find(window, "viewerExportTrim")
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, button.mapToScene(QPointF(button.width() / 2, button.height() / 2)).toPoint())
+        assert wait(qapp, lambda: photos.rowCount() == 4, 15), "the trimmed copy joins the grid"
+        assert (tmp_path / "C0042_trim.MP4").is_file() and photos.get(2)["path"] == str(tmp_path / "C0042_trim.MP4"), "after the clip and its saved frame"
+
         QTest.keyClick(window, Qt.Key_Escape)
         assert wait(qapp, lambda: not strip.isVisible()), "Esc: back to the files"
         assert viewer.property("shown") and not viewer.property("framing")

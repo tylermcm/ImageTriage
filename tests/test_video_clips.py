@@ -183,3 +183,64 @@ def test_a_saved_frame_is_named_after_its_clip_and_never_overwrites(tmp_path):
     assert frame_photo_path(clip, 24, "JPEG").name == "C0042_frame0024-2.jpg"
     assert Path(save_frame(clip, 500, 12, "TIFF")).name == "C0042_frame0012.tif"
     assert Path(first).stat().st_mtime_ns == Path(clip).stat().st_mtime_ns, "it sorts with the clip by date"
+
+
+# ---- a trimmed copy -------------------------------------------------------------------------------------------------------------------
+def test_a_fast_cut_starts_on_the_keyframe_before_in_and_copies_the_frames_as_they_are(qapp, tmp_path):
+    from image_triage import video_cut
+    from image_triage.video_index import read_index
+
+    source = FIXTURES / "clip_bframes.mp4"           # 25 fps, a keyframe every 0.4 s, B-frames
+    plan = video_cut.cut(str(source), str(tmp_path / "fast.mp4"), 900, 1500)
+    assert plan.start_ms == 800 and plan.video == range(20, 38)
+    copy = read_index(str(tmp_path / "fast.mp4"))
+    assert copy.frame_count == 18 and [round(k) for k in copy.keyframes_ms] == [0, 400]
+    assert [round(t) for t in copy.frame_times_ms[:3]] == [0, 40, 80], "B-frames still in their order"
+    frame = video.grab_frame(str(tmp_path / "fast.mp4"), 0, longest=0)
+    assert not frame.image.isNull() and 550 <= frame.info.duration_ms <= 760, frame.info.duration_ms
+    assert not (tmp_path / "fast.mp4.part").exists()
+
+
+def test_an_exact_cut_plays_from_the_in_frame_and_keeps_the_sound(qapp, tmp_path):
+    from image_triage import video_cut
+
+    plan = video_cut.cut(str(LANDSCAPE), str(tmp_path / "exact.mp4"), 1250, 1900, exact_start=True)
+    assert round(plan.start_ms) == 1001 and plan.sound, "the keyframe at 1.001 s is decoded; the sound comes too"
+    info = video.grab_frame(str(tmp_path / "exact.mp4"), 0, longest=0).info
+    assert 600 <= info.duration_ms <= 700 and info.has_audio, info
+    with pytest.raises(video_cut.CutError):
+        video_cut.cut(str(LANDSCAPE), str(tmp_path / "none.mp4"), 1900, 1200)
+    with pytest.raises(video_cut.CutError):
+        video_cut.cut(str(tmp_path / "a.MTS"), str(tmp_path / "b.MTS"), 0, 100)
+
+
+def test_quick_export_copies_clips_trimmed_when_they_were_trimmed(qapp, tmp_path):
+    from image_triage.qml_shell.clips import ClipService
+    from image_triage.qml_shell.photos import PhotoModel
+    from image_triage.qml_shell.quick_export_model import QuickExportModel
+
+    photo(tmp_path / "a.jpg")
+    shutil.copy(LANDSCAPE, tmp_path / "b.mp4")
+    shutil.copy(PORTRAIT, tmp_path / "c.mov")
+    photos = PhotoModel()
+    photos.loadFolder(str(tmp_path))
+    end = time.monotonic() + 10
+    while (photos.loading or photos.total < 3) and time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.02)
+    clips = ClipService(memory=True)
+    clips.setTrim(str(tmp_path / "b.mp4"), 1001, 1800)
+    quick = QuickExportModel(photos, memory=False, store=None, settings=tmp_path / "q.json")
+    quick.set_clips(clips)
+    quick.begin("")
+    assert quick.count == 3 and quick.summary().startswith("1 photo and 2 clips")
+    assert quick.run()
+    end = time.monotonic() + 30
+    while quick.busy and time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.05)
+    out = tmp_path / "Export"
+    names = sorted(p.name for p in out.iterdir())
+    assert "b_trim.mp4" in names and "c.mov" in names and len(names) == 3, names
+    assert (out / "c.mov").read_bytes() == PORTRAIT.read_bytes(), "an untrimmed clip is copied as it is"
+    assert 700 <= video.grab_frame(str(out / "b_trim.mp4"), 0).info.duration_ms <= 860

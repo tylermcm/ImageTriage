@@ -346,6 +346,8 @@ def _run(args, state: dict) -> int:
     clips = ClipService(parent=app, memory=bool(args.mock))
     app.aboutToQuit.connect(clips.flush)
     clips.frameSaved.connect(photos.add_beside)          # a frame saved as a photo joins the grid right after its clip
+    clips.trimExported.connect(photos.add_beside)        # and so does a trimmed copy
+    quick_export.set_clips(clips)                        # Quick Export copies clips (trimmed when they were trimmed)
     context.setContextProperty("clips", clips)
     context.setContextProperty("collections", collections)
     context.setContextProperty("people", people)
