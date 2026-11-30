@@ -69,7 +69,10 @@ FocusScope {
     // the burst this photo was taken in ({} for a photo taken on its own): its number, this photo's place in it and how many it has
     readonly property var burst: { void popout.bursts.revision; return shown && row >= 0 ? popout.bursts.info(row) : ({}) }
     readonly property bool loading: slow || popout.loading
-    readonly property bool barOff: popout.barHidden === true || framing    // the action bar is put away (Tab, or the arrow at its end; Frames mode has none)
+    // the action bar is put away (Tab, or the arrow at its end); Frames mode has none, unless the clip is being edited (its
+    // Whole clip | This frame switch is on it)
+    readonly property bool barAllowed: !framing || clipEditing
+    readonly property bool barOff: popout.barHidden === true || !barAllowed
     readonly property real bh: barOff ? 0 : 64                       // what the bar and its gap take above the filmstrip
     // a video clip (photos.py `video`): it plays on the stage (VideoStage.qml) and a transport row sits just above the filmstrip
     readonly property bool isClip: cur.video === true
@@ -105,7 +108,35 @@ FocusScope {
     function saveFrame() {
         if (!isClip || clips.saving) return
         clipStage.pause()
-        clips.saveFrame(curPath, Math.round(frameNo * clipStage.frameMs + 1), frameNo, frameFormat)
+        // a frame being edited on its own is the one saved, wherever the playhead is
+        var ms = clipStill ? clipEditMs : Math.round(frameNo * clipStage.frameMs + 1)
+        var no = clipStill ? Math.round((clipEditMs - 1) / clipStage.frameMs) : frameNo
+        clips.saveFrame(curPath, ms, no, frameFormat)
+    }
+    // A clip's edits (clip_edits.py), made in the editor on the frame on show: its look on every frame ("clip"), or this frame on its
+    // own ("frame"; it starts from the look). They stay with the clip until Save options writes them into it (clips.saveEdited).
+    readonly property bool clipEditing: { void clips.editsRevision; return rawEditing && isClip && clips.isEditOf(rawEditor.photoPath, curPath) }
+    readonly property string clipEditScope: clipEditing ? clips.editScopeOf(rawEditor.photoPath) : ""
+    readonly property int clipEditMs: clipEditing ? clips.editFrameMs(rawEditor.photoPath) : -1
+    // The whole clip is edited on its video, which plays on with the look on it (clips.lookTable); a frame on its own, on its picture
+    readonly property bool clipLive: clipEditing && clipEditScope === "clip"
+    readonly property bool clipStill: clipEditing && !clipLive
+    readonly property var clipEdits: { void clips.editsRevision; return isClip ? clips.edits(curPath) : ({ look: false, frames: [], any: false }) }
+    property bool clipEditOpening: false
+    function editClip(scope) {
+        if (!isClip || rawEditor === null || clips.looking || clipEditOpening) return
+        clipStage.pause()
+        framing = true                     // the filmstrip becomes the clip: the edit is seen across it (ClipStrip's look)
+        // "frame" while editing a frame keeps that frame; otherwise the frame on show
+        var ms = scope === "frame" && clipEditScope === "frame" ? clipEditMs : Math.round(frameNo * clipStage.frameMs + 1)
+        clipEditOpening = true
+        clips.prepareEdit(curPath, ms, scope)
+    }
+    readonly property bool trimmed: trimIn > 0 || trimOut > 0
+    function saveClip(inPlace) {
+        if (clipEdits.any) clips.saveEdited(curPath, trimIn, trimOut > 0 ? trimOut : 0, inPlace)
+        else if (inPlace) clips.saveTrim(curPath, trimIn, trimEnd)
+        else clips.exportTrim(curPath, trimIn, trimEnd)
     }
     Connections {
         target: clipStage
@@ -119,6 +150,23 @@ FocusScope {
         function onFrameFailed(why) { popout.notice(why) }
         function onTrimExported(clip, made) { popout.notice("Saved " + made.replace(/^.*[\\/]/, "") + " beside the clip") }
         function onTrimFailed(why) { popout.notice(why) }
+        function onLookMade(clip, made, note) { popout.notice("Saved " + made.replace(/^.*[\\/]/, "") + " with its edits, beside the clip." + note) }
+        function onLookFailed(why) { popout.notice(why) }
+        function onTrimSaved(clip) {
+            if (clip === v.curPath) { v.trimIn = 0; v.trimOut = 0 }       // the clip is now the part that was kept
+            popout.notice("Saved " + clip.replace(/^.*[\\/]/, "") + " trimmed. The original is in the Recycle Bin.")
+        }
+        function onEditSaved(clip, now, note) {
+            if (clip === v.curPath) { v.trimIn = 0; v.trimOut = 0 }
+            popout.notice("Saved " + now.replace(/^.*[\\/]/, "") + " with its edits. The original is in the Recycle Bin." + note)
+        }
+        function onEditReady(clip, scope, path) {
+            v.clipEditOpening = false
+            if (!v.shown || clip !== v.curPath || v.rawEditor === null) return
+            popout.compare.close()
+            v.rawEditor.open(path)
+        }
+        function onEditFailed(why) { v.clipEditOpening = false; popout.notice(why) }
     }
     readonly property real dpr: Screen.devicePixelRatio
     readonly property int filmCenterRow: film.indexAt(film.contentX + film.width / 2, film.height / 2)     // which thumbnail is in the middle of the strip
@@ -249,6 +297,18 @@ FocusScope {
         onClosed: editor.setPresentationBlocked(false)
         onAccepted: editor.recoverRecipe(path)
     }
+    ConfirmCard {   // Save options › Save: the clip itself is trimmed
+        id: saveTrimCard; objectName: "saveTrimCard"
+        title: v.clipEdits.any ? "Save the edits into the clip?" : "Save the trimmed clip over the original?"
+        body: (v.clipEdits.any
+               ? v.fileName + " is written again with its edits" + (v.trimmed ? ", from " + v.timecode(v.trimIn) + " to " + v.timecode(v.trimEnd) : "")
+                 + (/\.(mp4|m4v|mov)$/i.test(v.fileName) ? "" : ", as an MP4")
+               : v.fileName + " becomes " + v.timecode(v.trimEnd - v.trimIn) + " long, from " + v.timecode(v.trimIn) + " to " + v.timecode(v.trimEnd))
+              + ". The original goes to the Recycle Bin, where it can be brought back. Save as copy keeps it as it is."
+        confirmText: "Save"; cancelText: "Cancel"
+        onAccepted: { clipStage.pause(); v.saveClip(true) }
+        onClosed: Qt.callLater(v.refocus)      // after the popup has handed the focus back
+    }
     ConfirmCard {
         id: closeFailedCard; objectName: "editorCloseFailedCard"; warn: true
         title: "The edit could not be saved"
@@ -312,17 +372,24 @@ FocusScope {
             else if (framing) framing = false
             else close()
         }
-        else if (k === Qt.Key_Tab) { if (!framing) popout.setBarHidden(!barOff) }
+        else if (k === Qt.Key_Tab) { if (barAllowed) popout.setBarHidden(!barOff) }
         // a clip: P plays and pauses (K is Keep, Space closes the viewer); , . or Shift+arrows step a frame; J L a second;
         // T opens Frames mode, where I and O set In and Out at the playhead
-        else if (isClip && k === Qt.Key_P) { if (framing) playTrimmed(); else clipStage.toggle() }
-        else if (isClip && k === Qt.Key_T) { framing = !framing; if (framing) clipStage.pause() }
+        else if (isClip && !clipStill && k === Qt.Key_P) { if (framing) playTrimmed(); else clipStage.toggle() }
+        else if (isClip && !clipEditing && k === Qt.Key_T) { framing = !framing; if (framing) clipStage.pause() }
         else if (framing && k === Qt.Key_I) markIn()
         else if (framing && k === Qt.Key_O) markOut()
-        else if (isClip && (k === Qt.Key_Comma || (k === Qt.Key_Left && (e.modifiers & Qt.ShiftModifier)))) clipStage.step(-1)
-        else if (isClip && (k === Qt.Key_Period || (k === Qt.Key_Right && (e.modifiers & Qt.ShiftModifier)))) clipStage.step(1)
-        else if (isClip && k === Qt.Key_J) clipStage.skip(-1)
-        else if (isClip && k === Qt.Key_L) clipStage.skip(1)
+        // Frames mode is the clip, not the folder: Left and Right step a frame there (Shift: a second), where they otherwise go to the next file
+        // (a frame being edited on its own stays that frame)
+        else if (framing && (k === Qt.Key_Left || k === Qt.Key_Right)) {
+            var back = k === Qt.Key_Left
+            if (clipStill) {}
+            else if (e.modifiers & Qt.ShiftModifier) clipStage.skip(back ? -1 : 1); else clipStage.step(back ? -1 : 1)
+        }
+        else if (isClip && !clipStill && (k === Qt.Key_Comma || (k === Qt.Key_Left && (e.modifiers & Qt.ShiftModifier)))) clipStage.step(-1)
+        else if (isClip && !clipStill && (k === Qt.Key_Period || (k === Qt.Key_Right && (e.modifiers & Qt.ShiftModifier)))) clipStage.step(1)
+        else if (isClip && !clipStill && k === Qt.Key_J) clipStage.skip(-1)
+        else if (isClip && !clipStill && k === Qt.Key_L) clipStage.skip(1)
         else if (k === Qt.Key_Left || k === Qt.Key_A || k === Qt.Key_Up || k === Qt.Key_PageUp) step(-1)
         else if (k === Qt.Key_Right || k === Qt.Key_D || k === Qt.Key_Down || k === Qt.Key_PageDown) step(1)
         else if (k === Qt.Key_Home) go(0)
@@ -403,10 +470,15 @@ FocusScope {
             id: clipStage
             anchors.fill: parent
             z: 2
-            visible: v.isClip && !v.comparing
-            path: v.shown && v.isClip ? v.curPath : ""                       // a closed viewer, or a photo, lets the clip go (no sound left playing)
+            visible: v.isClip && !v.comparing && !v.clipStill               // a frame edited on its own: the editor shows its picture
+            // a closed viewer, or a photo, lets the clip go (no sound left playing); so does Save while it rewrites the clip
+            path: v.shown && v.isClip && clips.replacing !== v.curPath ? v.curPath : ""
             fps: { if (!v.isClip) return 0; void clips.revision; return clips.info(v.curPath).fps || 0 }
-            TapHandler { onTapped: { if (v.framing) v.playTrimmed(); else clipStage.toggle() } }
+            TapHandler { enabled: !v.clipStill; onTapped: { if (v.framing) v.playTrimmed(); else clipStage.toggle() } }
+            // the look on every frame (as it is being edited, too), and a frame edited on its own when paused on it
+            table: { void clips.tablesRevision; void clips.editsRevision; return v.isClip ? clips.lookTable(v.curPath) : "" }
+            still: { void clips.tablesRevision; void clips.editsRevision
+                     return v.isClip && !clipStage.playing ? clips.frameStill(v.curPath, clipStage.position, clipStage.frameMs) : "" }
         }
         Rectangle {   // Frames mode: which frame is on show, or which handle is being held
             objectName: "viewerFrameLabel"
@@ -458,7 +530,7 @@ FocusScope {
                     path: v.curPath; bucket: 800
                     fillMode: Image.PreserveAspectFit
                     fadeIn: false
-                    opacity: (v.isClip ? clipStage.ready : photoImg.status === Image.Ready && !v.loading) ? 0 : 1
+                    opacity: (v.isClip ? clipStage.hasFrame : photoImg.status === Image.Ready && !v.loading) ? 0 : 1
                     visible: opacity > 0.01
                     layer.enabled: v.loading
                     layer.effect: MultiEffect { blurEnabled: true; blur: 0.42; blurMax: 14; saturation: -0.2 }
@@ -481,7 +553,7 @@ FocusScope {
                     onStatusChanged: if (status === Image.Ready) readyPath = v.curPath
                     fillMode: Image.PreserveAspectFit
                     smooth: true; mipmap: pan.effectiveScale < 1
-                    opacity: !v.isClip && !v.loading && (status === Image.Ready || (v.rawEditing && readyPath === v.curPath)) ? 1 : 0
+                    opacity: (!v.isClip || v.clipStill) && !v.loading && (status === Image.Ready || (v.rawEditing && readyPath === v.curPath)) ? 1 : 0
                 }
                 Item {
                     // A levelling grid over the finished picture while the straighten slider is dragged.
@@ -959,13 +1031,15 @@ FocusScope {
                 Item { width: 11; height: 40; Rectangle { anchors.centerIn: parent; width: 1; height: 26; color: v.cLine } }
                 Repeater {
                     // Delete's key is the one Settings > Shortcuts has; the others are the viewer's own and cannot be changed
+                    // a clip leaves out what is for photos (side by side, export as a new file, focus assist)
                     model: { void settings.shortcutRevision; var del = settings.seq("delete_selection")
-                             return [{ id: "compare", k: "C", tip: "Compare side by side (C)", path: "M4 5h7v14H4zM13 5h7v14h-7z" },
+                             var photoOnly = [{ id: "compare", k: "C", tip: "Compare side by side (C)", path: "M4 5h7v14H4zM13 5h7v14h-7z" },
                             { id: "export", k: "X", tip: "Export this photo as a new file (X)", path: "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" },
-                            { id: "focus", k: "F", tip: "Focus assist (F, Shift+F colour)", icon: "focusAssist" },
-                            { id: "move", k: "M", tip: "Move to… (M)", icon: "movePhoto" },
+                            { id: "focus", k: "F", tip: "Focus assist (F, Shift+F colour)", icon: "focusAssist" }]
+                             return (v.isClip ? [] : photoOnly).concat([
+                            { id: "move", k: "M", tip: (v.isClip ? "Move this clip to… (M)" : "Move to… (M)"), icon: "movePhoto" },
                             { id: "coll", k: "B", tip: "Add to a collection (B)", icon: "addCollection" },
-                            { id: "del", k: del, tip: "Delete this photo" + (del ? " (" + del + ")" : ""), icon: "trash" }] }
+                            { id: "del", k: del, tip: (v.isClip ? "Delete this clip" : "Delete this photo") + (del ? " (" + del + ")" : ""), icon: "trash" }]) }
                     delegate: Item {
                         id: tb
                         required property var modelData
@@ -997,12 +1071,44 @@ FocusScope {
                     objectName: "viewerEditRawButton"
                     // Edit RAW for a raw (developed from its sensor data), Edit for a JPEG, TIFF, PNG or WebP (the same tools on its pixels)
                     readonly property bool picture: ["JPG", "JPEG", "JPE", "PNG", "TIF", "TIFF", "WEBP"].indexOf(String(v.cur.ext || "").toUpperCase()) >= 0
-                    visible: v.rawEditor !== null && (v.cur.raw === true || picture)
+                    // a clip: Edit, on the frame on show, for the whole clip (the bar above the picture switches to this frame alone)
+                    visible: v.rawEditor !== null && (v.cur.raw === true || picture || v.isClip)
                     text: v.cur.raw === true ? "Edit RAW" : "Edit"; variant: v.rawEditing ? "primary" : "ghost"; h: 38; hpad: 12
-                    enabled: !v.opening && (!v.rawEditing || !v.rawEditor.saving)
+                    enabled: !v.opening && (!v.rawEditing || !v.rawEditor.saving) && !(v.isClip && (clips.looking || v.clipEditOpening))
                     onClicked: {
                         if (v.rawEditing) v.rawEditor.done()        // closing the panel keeps the edit (saved in the background)
+                        else if (v.isClip) v.editClip("clip")
                         else { popout.compare.close(); v.rawEditor.open(v.curPath) }
+                    }
+                }
+                Item { visible: v.clipEditing; width: 1; height: 40 }
+                Rectangle {   // a clip being edited: what the edit is for, the whole clip (its look) or this frame alone
+                    id: scopeSwitch
+                    objectName: "viewerClipScope"
+                    visible: v.clipEditing
+                    y: 1; width: scopeRow.implicitWidth + 6; height: 38; radius: 11
+                    color: v.cS2; border.color: v.cLineSoft
+                    Row {
+                        id: scopeRow; x: 3; anchors.verticalCenter: parent.verticalCenter; spacing: 2
+                        Repeater {
+                            model: [{ id: "clip", t: "Whole clip", tip: "Every frame, on the video as it plays (P). Clarity, texture, sharpening, noise and vignette show once saved." },
+                                    { id: "frame", t: "This frame", tip: "Only the frame on show, masks and retouching too" }]
+                            delegate: Rectangle {
+                                id: sc
+                                required property var modelData
+                                readonly property bool on: v.clipEditScope === modelData.id
+                                objectName: "viewerClipEditScope_" + modelData.id
+                                width: scopeText.implicitWidth + 24; height: 32; radius: 9
+                                color: on ? theme.accent : sh3.hovered ? v.cHover : "transparent"
+                                Text { id: scopeText; anchors.centerIn: parent; text: sc.modelData.t; color: sc.on ? theme.onAccent : v.cFg2; font.pixelSize: 13
+                                       font.weight: sc.on ? Font.DemiBold : Font.Normal }
+                                HoverHandler { id: sh3; cursorShape: Qt.PointingHandCursor }
+                                TapHandler { enabled: !sc.on && !v.clipEditOpening; onTapped: v.editClip(sc.modelData.id) }
+                                HoverTip { tip: sc.modelData.id === "frame" && sc.on ? "Frame " + Math.round((v.clipEditMs - 1) / clipStage.frameMs) + " only, masks and retouching too" : sc.modelData.tip
+                                           hovered: sh3.hovered }
+                                Accessible.role: Accessible.RadioButton; Accessible.checked: on; Accessible.name: modelData.t
+                            }
+                        }
                     }
                 }
                 Item {   // Edit in PhotoCraft: the separate full editor
@@ -1046,9 +1152,12 @@ FocusScope {
             parent: v
             z: 10
             visible: opacity > 0.01
-            opacity: v.barOff && !v.zen && !v.framing ? 1 : 0
+            opacity: v.barOff && !v.zen && v.barAllowed ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 220 } }
-            width: restoreLabel.implicitWidth + 42; height: 30; x: zoomPill.x + zoomPill.width + 8; y: zoomPill.y
+            // a clip has no zoom pill: the tab sits at the left above its transport row, which would otherwise be under it
+            width: restoreLabel.implicitWidth + 42; height: 30
+            x: v.isClip ? 24 : zoomPill.x + zoomPill.width + 8
+            y: v.isClip ? v.height - v.fh - v.tvh - 2 - height - 6 : zoomPill.y
             Rectangle { anchors.fill: parent; radius: 7; color: sb.hovered ? v.cHover : v.cBtn; border.color: v.cLine }
             Icon { x: 8; anchors.verticalCenter: parent.verticalCenter; name: "chevUp"; size: 14; color: v.cFg2 }
             Text { id: restoreLabel; x: 28; anchors.verticalCenter: parent.verticalCenter; text: "Show toolbar"; color: v.cFg2; font.pixelSize: 12 }
@@ -1119,25 +1228,62 @@ FocusScope {
                 text: clipStrip.holding !== "" ? "The stage shows the frame under the handle" : "Drag a handle to trim \u00b7 hold it for single frames"
                 color: v.cFg3; font.pixelSize: 12
             }
-            SButton {   // Frames mode on (T); in it, Save frame
+            SButton {   // Frames mode on (T); in it, back to the files (Save frame is in the Clip panel, and in the editor's Save\u2026)
                 id: framesBtn
-                objectName: v.framing ? "viewerSaveFrame" : "viewerFramesButton"
+                objectName: v.framing ? "viewerFilesButton" : "viewerFramesButton"
                 anchors.right: muteBtn.left; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
                 h: 30; hpad: 12
-                text: v.framing ? (clips.saving ? "Saving\u2026" : "Save frame") : "Frames  T"
-                variant: v.framing ? "primary" : "ghost"
-                enabled: !v.framing || !clips.saving
-                onClicked: { if (v.framing) v.saveFrame(); else { v.framing = true; clipStage.pause() } }
+                // a clip with edits not yet saved into it says so: Frames mode has Save options
+                text: v.framing ? "Files  Esc" : v.clipEdits.any ? "Edited \u00b7 Save in Frames  T" : "Frames  T"
+                variant: "ghost"
+                onClicked: { if (v.framing) { v.framing = false; v.refocus() } else { v.framing = true; clipStage.pause() } }
             }
-            Rectangle {
+            Item {   // the sound: the icon mutes and unmutes, the slider beside it sets how loud (a wheel over either, too)
                 id: muteBtn
+                objectName: "viewerClipSound"
                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                width: 30; height: 30; radius: 8; color: mh2.hovered ? v.cHover : "transparent"
-                Icon { anchors.centerIn: parent; size: 16; color: clipStage.muted ? v.cFg3 : v.cFg2
-                       path: clipStage.muted ? "M4 9h4l5-4v14l-5-4H4zM17 9l5 6M22 9l-5 6" : "M4 9h4l5-4v14l-5-4H4zM16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12" }
-                HoverHandler { id: mh2; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: clipStage.muted = !clipStage.muted }
-                Accessible.role: Accessible.Button; Accessible.name: clipStage.muted ? "Unmute" : "Mute"
+                width: 30 + 6 + volTrack.width + 8; height: 30
+                readonly property real level: clipStage.muted ? 0 : clipStage.volume
+                function setLevel(x) { clipStage.volume = Math.max(0, Math.min(1, x)); clipStage.muted = clipStage.volume <= 0.001 }
+                WheelHandler {
+                    target: null; acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: (e) => { var d = e.angleDelta.y !== 0 ? e.angleDelta.y : e.pixelDelta.y * 3
+                                      muteBtn.setLevel((clipStage.muted ? 0 : clipStage.volume) + d / 120 * 0.05); e.accepted = true }
+                }
+                Rectangle {
+                    id: muteIcon
+                    width: 30; height: 30; radius: 8; color: mh2.hovered ? v.cHover : "transparent"
+                    Icon { anchors.centerIn: parent; size: 16; color: clipStage.muted ? v.cFg3 : v.cFg2
+                           path: clipStage.muted || clipStage.volume <= 0.001 ? "M4 9h4l5-4v14l-5-4H4zM17 9l5 6M22 9l-5 6"
+                               : clipStage.volume < 0.5 ? "M4 9h4l5-4v14l-5-4H4zM16.5 8.5a5 5 0 010 7"
+                               : "M4 9h4l5-4v14l-5-4H4zM16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12" }
+                    HoverHandler { id: mh2; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: { if (clipStage.muted && clipStage.volume <= 0.001) clipStage.volume = 0.5; clipStage.muted = !clipStage.muted } }
+                    HoverTip { tip: clipStage.muted ? "Unmute" : "Mute"; hovered: mh2.hovered }
+                    Accessible.role: Accessible.Button; Accessible.name: clipStage.muted ? "Unmute" : "Mute"
+                }
+                Item {
+                    id: volTrack
+                    objectName: "viewerClipVolume"
+                    x: 36; width: 76; height: 30
+                    Rectangle { anchors.verticalCenter: parent.verticalCenter; width: parent.width; height: 4; radius: 2; color: v.cLine }
+                    Rectangle { anchors.verticalCenter: parent.verticalCenter; width: parent.width * muteBtn.level; height: 4; radius: 2
+                                color: clipStage.muted ? v.cFg3 : v.cFg2 }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter; x: parent.width * muteBtn.level - width / 2
+                        width: vh.hovered || volDrag.pressed ? 12 : 10; height: width; radius: width / 2; color: v.cFg
+                    }
+                    HoverHandler { id: vh; cursorShape: Qt.PointingHandCursor }
+                    MouseArea {
+                        id: volDrag
+                        anchors.fill: parent; anchors.leftMargin: -6; anchors.rightMargin: -6
+                        preventStealing: true
+                        onPressed: (m) => muteBtn.setLevel((m.x - 6) / volTrack.width)
+                        onPositionChanged: (m) => { if (pressed) muteBtn.setLevel((m.x - 6) / volTrack.width) }
+                    }
+                    HoverTip { tip: "Volume " + Math.round(muteBtn.level * 100) + "%"; hovered: vh.hovered || volDrag.pressed }
+                    Accessible.role: Accessible.Slider; Accessible.name: "Volume"
+                }
             }
         }
 
@@ -1185,6 +1331,8 @@ FocusScope {
                 keyframes: v.framing ? clips.keyframes(v.curPath) : []
                 trimIn: v.trimIn
                 trimOut: v.trimEnd
+                table: clipStage.table                          // the look as it is being edited, too
+                editedFrames: v.clipEdits.frames
                 onSeekRequested: (ms) => clipStage.seek(ms)
                 onScrubStarted: clipStage.beginScrub()
                 onScrubEnded: clipStage.endScrub()
@@ -1272,7 +1420,7 @@ FocusScope {
     Rectangle {
         id: clipPanel
         objectName: "viewerClipPanel"
-        visible: v.shown && v.framing && v.isClip && !v.zen && !v.comparing
+        visible: v.shown && v.framing && v.isClip && !v.zen && !v.comparing && !v.clipEditing     // the editor takes the side while a clip is edited
         width: Math.min(v.width * 0.4, v.width <= 850 ? 282 : 340)
         anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.topMargin: 52
         z: 6
@@ -1283,6 +1431,7 @@ FocusScope {
         Rectangle { y: 58; width: parent.width; height: 1; color: v.cLineSoft }
         Flickable {
             id: clipPanelScroll
+            objectName: "viewerClipPanelScroll"
             x: 0; y: 59; width: parent.width; height: parent.height - 59 - 65
             contentHeight: clipPanelBody.height + 34; clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -1315,15 +1464,18 @@ FocusScope {
                 text: "Keep the whole clip"; variant: "ghost"; h: 28; hpad: 10
                 onClicked: v.setTrim(0, v.clipLength)
             }
+            // ---- saving: the trim and the edits, into the clip (Save) or beside it (Save as copy) ----
             Item { width: 1; height: 8 }
-            Text { text: "EXPORT A TRIMMED COPY"; color: v.cFg3; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
+            Text { text: "SAVE"; color: v.cFg3; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
             Text {
-                visible: !v.canCut
+                visible: v.clipEdits.any || !v.canCut
                 width: parent.width; wrapMode: Text.WordWrap; color: v.cFg2; font.pixelSize: 12; lineHeight: 1.2
-                text: "A trimmed copy can be made of MP4 and MOV clips, without re-encoding them. Quick Export copies this one whole."
+                text: v.clipEdits.any
+                      ? "With edits, every frame" + (v.trimmed ? " of the part kept" : "") + " is written again, as an H.264 MP4 at very high quality, with the clip's sound."
+                      : "MP4 and MOV clips can be saved trimmed, without re-encoding them. Quick Export copies this one whole."
             }
             Repeater {
-                model: v.canCut ? ["fast", "exact"] : []
+                model: v.canCut && !v.clipEdits.any ? ["fast", "exact"] : []
                 delegate: Rectangle {
                     id: cutCard
                     required property string modelData
@@ -1348,20 +1500,123 @@ FocusScope {
                     Accessible.role: Accessible.RadioButton; Accessible.checked: on; Accessible.name: modelData === "fast" ? "Fast cut" : "Exact cut"
                 }
             }
-            SButton {
-                objectName: "viewerExportTrim"
-                visible: v.canCut
-                width: parent.width
-                text: clips.cutting ? "Exporting\u2026 " + Math.round(clips.cutProgress * 100) + "%" : "Export trimmed copy"
-                variant: "normal"; h: 34
-                enabled: !clips.cutting && v.trimEnd - v.trimIn >= 1
-                onClicked: clips.exportTrim(v.curPath, v.trimIn, v.trimEnd)
+            // Save options: Save as copy writes the clip beside it ("_trim", or "_edit" with edits); Save writes it as the clip itself
+            // (the original to the Recycle Bin). Without edits a trim is a lossless cut (MP4 and MOV); with edits every frame is written.
+            Item {
+                id: saveOpts
+                objectName: "viewerSaveOptions"
+                visible: v.canCut || v.clipEdits.any
+                readonly property bool busy: clips.cutting || clips.looking
+                readonly property bool can: !busy && v.trimEnd - v.trimIn >= 1 && (v.clipEdits.any || v.trimmed || v.canCut)
+                width: soRow.implicitWidth + 28; height: 34
+                opacity: can || busy ? 1 : 0.5
+                scale: sot.pressed && can ? 0.97 : 1
+                Rectangle { anchors.fill: parent; radius: 10; color: soh.hovered && saveOpts.can ? Qt.tint(theme.accent, Qt.alpha(theme.lift, 0.10)) : theme.accent }
+                Row {
+                    id: soRow; anchors.centerIn: parent; spacing: 8
+                    Text { anchors.verticalCenter: parent.verticalCenter; color: theme.onAccent; font.pixelSize: 13; font.weight: Font.Medium
+                           text: clips.cutting ? "Saving… " + Math.round(clips.cutProgress * 100) + "%"
+                                 : clips.looking ? "Saving… " + Math.round(clips.lookProgress * 100) + "%" : "Save options" }
+                    Icon { visible: !saveOpts.busy; anchors.verticalCenter: parent.verticalCenter; path: "M6 9l6 6 6-6"; size: 14; strokeWidth: 1.8; color: theme.onAccent }
+                }
+                HoverHandler { id: soh; cursorShape: saveOpts.can ? Qt.PointingHandCursor : Qt.ArrowCursor }
+                TapHandler { id: sot; enabled: saveOpts.can; onTapped: saveMenu.open() }
+                Accessible.role: Accessible.ButtonMenu; Accessible.name: "Save options"
+                Popover {
+                    id: saveMenu
+                    objectName: "viewerSaveMenu"
+                    placement: 2
+                    x: 0                                  // under the button, left edges aligned
+                    minWidth: Math.max(150, saveOpts.width - 14)
+                    // after the popup has handed the focus back; not when Save has just put its question up (Return answers that)
+                    onClosed: Qt.callLater(function() { if (!saveTrimCard.visible) v.refocus() })
+                    PopItem {
+                        objectName: "viewerSaveAsCopy"
+                        label: "Save as copy"
+                        enabled: v.clipEdits.any || v.canCut
+                        onClicked: { saveMenu.close(); v.saveClip(false) }
+                    }
+                    PopItem {
+                        objectName: "viewerSaveInPlace"
+                        label: "Save"
+                        enabled: v.clipEdits.any || (v.trimmed && v.canCut)          // nothing trimmed or edited: nothing to save
+                        onClicked: { saveMenu.close(); saveTrimCard.open() }
+                    }
+                }
             }
+            Rectangle {   // the clip being saved with its edits: how far (Stop is on the bar above the picture)
+                objectName: "viewerLookProgress"
+                visible: clips.looking && clips.lookClip === v.curPath
+                width: parent.width; height: 6; radius: 3; color: v.cS2
+                Rectangle { width: parent.width * clips.lookProgress; height: parent.height; radius: 3; color: theme.accent }
+            }
+
+            // ---- the clip's edits: its look on every frame, frames edited on their own; they stay with the clip until it is saved ----
+            Item { width: 1; height: 8; visible: v.rawEditor !== null }
+            Text { visible: v.rawEditor !== null; text: "EDIT"; color: v.cFg3; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
+            Text {
+                visible: v.rawEditor !== null
+                width: parent.width; wrapMode: Text.WordWrap; color: v.cFg2; font.pixelSize: 12; lineHeight: 1.2
+                text: !v.clipEdits.any
+                      ? "Edit on the frame on show: Whole clip gives every frame the look; This frame edits it alone, masks and retouching too. Save options writes the edits into the clip."
+                      : (v.clipEdits.look ? "A look on every frame" : "No look on the whole clip")
+                        + (v.clipEdits.frames.length ? " · " + v.clipEdits.frames.length + (v.clipEdits.frames.length === 1 ? " frame" : " frames") + " edited on their own" : "")
+                        + ". Not in the clip until it is saved."
+            }
+            Row {
+                visible: v.rawEditor !== null
+                spacing: 8
+                SButton {
+                    objectName: "viewerEditWholeClip"
+                    text: "Edit whole clip"; variant: "normal"; h: 32; hpad: 12
+                    enabled: !clips.looking && !v.clipEditOpening
+                    onClicked: v.editClip("clip")
+                }
+                SButton {
+                    objectName: "viewerEditThisFrame"
+                    text: "Edit this frame"; variant: "normal"; h: 32; hpad: 12
+                    enabled: !clips.looking && !v.clipEditOpening
+                    onClicked: v.editClip("frame")
+                }
+            }
+            Flow {   // the frames edited on their own: go to one, or take its edit off
+                visible: v.clipEdits.frames.length > 0
+                width: parent.width; spacing: 6
+                Repeater {
+                    model: v.clipEdits.frames
+                    delegate: Rectangle {
+                        required property var modelData
+                        objectName: "viewerEditedFrame_" + modelData
+                        width: efRow.implicitWidth + 16; height: 26; radius: 13; color: v.cS2; border.color: v.cLineSoft
+                        Row {
+                            id: efRow; anchors.centerIn: parent; spacing: 6
+                            Text {
+                                text: "Frame " + Math.round((parent.parent.modelData - 1) / clipStage.frameMs); color: v.cFg; font.pixelSize: 12
+                                TapHandler { onTapped: { clipStage.pause(); clipStage.seek(parent.parent.parent.modelData) } }
+                            }
+                            Text {
+                                text: "×"; color: v.cFg3; font.pixelSize: 13
+                                TapHandler { onTapped: clips.clearFrameEdit(v.curPath, parent.parent.parent.modelData) }
+                                Accessible.role: Accessible.Button; Accessible.name: "Take this frame's edit off"
+                            }
+                        }
+                    }
+                }
+            }
+            SButton {
+                objectName: "viewerClearEdits"
+                visible: v.clipEdits.any
+                text: "Clear the edits"; variant: "ghost"; h: 28; hpad: 10
+                enabled: !clips.looking
+                onClicked: clips.clearEdits(v.curPath)
+            }
+
+            // ---- a frame as a photo ----
             Item { width: 1; height: 8 }
             Text { text: "SAVE FRAME AS PHOTO"; color: v.cFg3; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
             Text {
                 width: parent.width; wrapMode: Text.WordWrap; color: v.cFg; font.pixelSize: 13
-                text: { void clips.revision; var i = clips.info(v.curPath); return "Frame " + v.frameNo + (i.width ? " \u00b7 " + i.width + " \u00d7 " + i.height : "") }
+                text: { void clips.revision; var i = clips.info(v.curPath); return "Frame " + v.frameNo + (i.width ? " · " + i.width + " × " + i.height : "") }
             }
             Row {
                 spacing: 6
@@ -1383,20 +1638,20 @@ FocusScope {
             }
             SButton {
                 objectName: "viewerClipPanelSaveFrame"
-                text: clips.saving ? "Saving\u2026" : "Save frame"; variant: "primary"; h: 32; hpad: 14
+                text: clips.saving ? "Saving…" : "Save frame"; variant: "primary"; h: 32; hpad: 14
                 enabled: !clips.saving
                 onClicked: v.saveFrame()
             }
             Text {
                 width: parent.width; wrapMode: Text.WordWrap; color: v.cFg3; font.pixelSize: 12; lineHeight: 1.2
-                text: "Full size, saved beside the clip and shown right after it in the grid, ready to cull and edit."
+                text: "Full size, saved beside the clip as a photo of its own, shown right after it in the grid."
             }
         }
         }
         Rectangle { anchors.bottom: parent.bottom; anchors.bottomMargin: 64; width: parent.width; height: 1; color: v.cLineSoft }
         Text {
             x: 22; anchors.bottom: parent.bottom; anchors.bottomMargin: 24
-            text: ",  .  one frame  \u00b7  Esc  files"; color: v.cFg3; font.pixelSize: 12
+            text: "\u2190  \u2192  one frame  \u00b7  Esc  files"; color: v.cFg3; font.pixelSize: 12
         }
         SButton {
             objectName: "viewerClipDone"
@@ -1406,14 +1661,48 @@ FocusScope {
         }
     }
 
+    // Above the picture while the clip is being saved with its edits: how far it is, with Stop (what an edit is for, the whole
+    // clip or this frame, is on the action bar: viewerClipScope)
+    Rectangle {
+        id: clipEditBar
+        objectName: "viewerClipEditBar"
+        visible: v.shown && !v.zen && clips.looking && clips.lookClip === v.curPath
+        z: 8
+        x: Math.max(12, (v.width - v.sideW - width) / 2); y: 62
+        width: ceRow.implicitWidth + 16; height: 40; radius: 20
+        color: Qt.alpha(v.cCard, 0.95); border.color: v.cLine
+        Row {
+            id: ceRow; anchors.centerIn: parent; spacing: 10
+            Text {
+                anchors.verticalCenter: parent.verticalCenter; leftPadding: 10; color: v.cFg; font.pixelSize: 13
+                text: "Saving " + clips.lookClip.replace(/^.*[\\/]/, "") + " with its edits  ·  " + Math.round(clips.lookProgress * 100) + "%"
+            }
+            SButton {
+                objectName: "viewerLookStop"
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Stop"; variant: "ghost"; h: 28; hpad: 10
+                onClicked: { clips.cancelLook(); popout.notice("Stopped: nothing was saved.") }
+            }
+        }
+    }
+
     RawEditorPanel {
         id: rawPanel
         objectName: "viewerRawEditorPanel"
         visible: v.shown && v.rawEditing && !v.zen
         model: v.rawEditor
         onPhotoFocusRequested: v.refocus()
-        photoPath: v.curPath
+        photoPath: v.rawEditing ? v.rawEditor.photoPath : v.curPath      // a clip edited: its frame, kept out of the grid
         capture: v.cur.capture || null
+        // a clip's Save…: the frame on show as a photo (with its edit), or the clip with its edits (Save asks first)
+        videoClip: v.clipEditing
+        clipCanSave: !clips.looking && !clips.cutting && v.trimEnd - v.trimIn >= 1
+        clipCanSaveFrame: !clips.saving
+        onClipSaveRequested: (what) => {
+            if (what === "frame") v.saveFrame()
+            else if (what === "copy") { clipStage.pause(); v.saveClip(false) }
+            else saveTrimCard.open()
+        }
         width: Math.min(v.width * 0.5, v.width <= 850 ? 282 : 350)
         anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
         anchors.topMargin: 52

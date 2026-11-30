@@ -347,6 +347,9 @@ def _run(args, state: dict) -> int:
     app.aboutToQuit.connect(clips.flush)
     clips.frameSaved.connect(photos.add_beside)          # a frame saved as a photo joins the grid right after its clip
     clips.trimExported.connect(photos.add_beside)        # and so does a trimmed copy
+    clips.trimSaved.connect(thumbs.file_changed)         # a clip saved trimmed in place: its thumbnail and its row's size are read again
+    clips.trimSaved.connect(photos.file_changed)
+    clips.lookMade.connect(lambda clip, made, _note: photos.add_beside(clip, made))     # a clip with a look joins the grid after its own
     quick_export.set_clips(clips)                        # Quick Export copies clips (trimmed when they were trimmed)
     context.setContextProperty("clips", clips)
     context.setContextProperty("collections", collections)
@@ -383,6 +386,17 @@ def _run(args, state: dict) -> int:
     popout = ViewerHost(photos, thumbs, collections, files=files, cull=cull, toasts=toasts, memory=bool(args.mock or args.grab), parent=app)
     app.aboutToQuit.connect(popout.shutdown)
     context.setContextProperty("popout", popout)
+    clips.set_editor(popout.rawEditor)                   # a clip's look and frame edits are made in the viewer's editor
+
+    def clip_saved(clip: str, final: str, _note: str) -> None:
+        """Save (in place) put a clip's edits into it: its thumbnail and size are read again; one that became an MP4 has a new name."""
+        thumbs.file_changed(final)
+        if os.path.normcase(final) == os.path.normcase(clip):
+            photos.file_changed(final)
+        else:
+            photos.reload()
+
+    clips.editSaved.connect(clip_saved)
     editor = EditorHost(memory=bool(args.mock or args.grab), parent=app)
     editor.editSaved.connect(thumbs.refresh_edit)
     if not args.mock and not args.grab:

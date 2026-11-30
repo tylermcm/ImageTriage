@@ -20,6 +20,8 @@ Item {
     property var keyframes: []                 // ms
     property real trimIn: 0                    // ms, the first frame kept
     property real trimOut: duration            // ms, the end of the last frame kept
+    property string table: ""                  // the clip's look as a color table (clips.lookTable): drawn on every frame shown
+    property var editedFrames: []              // ms of the frames edited on their own: marked on the strip
 
     signal seekRequested(real ms)
     signal scrubStarted()
@@ -41,8 +43,8 @@ Item {
     property int zoomStart: 0                  // the first frame the zoomed strip shows
     readonly property int heldFrame: holding === "in" ? inFrame : outFrame - 1
 
-    // layout: the Files button on the left, a label row, the frames, the ruler
-    readonly property real gutter: 76
+    // layout: a label row, the frames, the ruler (Files is on the transport row above)
+    readonly property real gutter: 0
     readonly property real labelH: 20
     readonly property real rulerH: 18
     readonly property real trackX: gutter + 18
@@ -54,7 +56,10 @@ Item {
     // the whole clip
     function xOf(ms) { return trackX + (duration > 0 ? ms / duration : 0) * trackW }
     function msAt(x) { return Math.max(0, Math.min(duration, (x - trackX) / trackW * duration)) }
-    readonly property int tiles: Math.max(1, Math.ceil(trackW / Math.max(16, tilesH * aspect)))
+    // The tile count and the frames' sizes go in steps, not with every pixel: a strip being resized asks again for its frames only
+    // when it crosses a step, and most of what it shows is already made (each frame is a seek in the clip, slow on a long one).
+    readonly property real tileStepH: Math.max(32, Math.round(tilesH / 40) * 40)
+    readonly property int tiles: Math.max(1, Math.ceil(trackW / Math.max(16, tileStepH * aspect)))
     // single frames
     readonly property real zoomTileW: Math.max(48, tilesH * aspect)
     readonly property int zoomTiles: Math.max(3, Math.floor(trackW / zoomTileW))
@@ -70,29 +75,19 @@ Item {
         holding = which                                                                                              // handle stays in view
     }
 
-    function frameUrl(ms, longest) { void clips.frameRevision; return path ? clips.frameUrl(path, Math.round(ms), longest) : "" }
+    function sizeStep(px) { var steps = [160, 240, 360, 540, 800, 1200]; for (var i = 0; i < steps.length; i++) if (steps[i] >= px) return steps[i]; return 1600 }
+    function frameUrl(ms, longest) { void clips.frameRevision; return path ? clips.frameUrl(path, Math.round(ms), sizeStep(longest)) : "" }
     function tc(ms) {
         var s = Math.max(0, ms) / 1000, m = Math.floor(s / 60)
         return (m < 10 ? "0" : "") + m + ":" + ((s % 60) < 10 ? "0" : "") + (s % 60).toFixed(3)
     }
     function short(ms) { var s = Math.round(ms / 1000), m = Math.floor(s / 60); return m + ":" + ((s % 60) < 10 ? "0" : "") + (s % 60) }
 
-    // ---- the Files button: back to the folder's files ----
-    Item {
-        id: files
-        objectName: "clipStripFiles"
-        width: cs.gutter; height: parent.height
-        Rectangle { anchors.fill: parent; color: fh.hovered ? cs.view.cHover : "transparent" }
-        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: cs.view.cLineSoft }
-        Column {
-            anchors.centerIn: parent; spacing: 3
-            Icon { anchors.horizontalCenter: parent.horizontalCenter; path: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"; size: 18; color: cs.view.cFg2 }
-            Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Files"; color: cs.view.cFg2; font.pixelSize: 12 }
-            Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Esc"; color: cs.view.cFg3; font.pixelSize: 10 }
-        }
-        HoverHandler { id: fh; cursorShape: Qt.PointingHandCursor }
-        TapHandler { onTapped: cs.filesRequested() }
-        Accessible.role: Accessible.Button; Accessible.name: "Back to the files (Esc)"
+    // ---- the clip's look on its frames: the same color table the stage draws the video through (clips.lookTable) ----
+    Image { id: lut; objectName: "clipStripLut"; source: cs.table; visible: false; smooth: true; asynchronous: false; cache: false }
+    Component {
+        id: lookEffect
+        ShaderEffect { property var table: lut; property real size: lut.sourceSize.height; fragmentShader: "shaders/clip_lut.frag.qsb" }
     }
 
     // ---- the label row: In and Out over their handles, or what holding a handle does ----
@@ -130,6 +125,7 @@ Item {
         x: cs.trackX; y: cs.tilesY; width: cs.trackW; height: cs.tilesH
         Rectangle { anchors.fill: parent; radius: 4; color: cs.view.cDeep }
         Row {
+            id: tilesRow
             anchors.fill: parent
             clip: true
             Repeater {
@@ -138,11 +134,20 @@ Item {
                     required property int index
                     width: overview.width / cs.tiles; height: overview.height
                     fillMode: Image.PreserveAspectCrop; asynchronous: true; cache: true
-                    source: cs.frameUrl(cs.timeOf(cs.frameOf((index + 0.5) * cs.duration / cs.tiles)) + 1, Math.round(Math.max(160, cs.tilesH * cs.aspect) * 1.5))
+                    source: cs.frameUrl(cs.timeOf(cs.frameOf((index + 0.5) * cs.duration / cs.tiles)) + 1, Math.round(Math.max(160, cs.tileStepH * cs.aspect) * 1.5))
                     opacity: status === Image.Ready ? 1 : 0
                     Behavior on opacity { NumberAnimation { duration: 160 } }
                 }
             }
+        }
+        ShaderEffectSource { id: tilesTexture; sourceItem: cs.table !== "" ? tilesRow : null; hideSource: cs.table !== ""; visible: false; live: true }
+        ShaderEffect {   // the frames through the look
+            anchors.fill: tilesRow
+            visible: cs.table !== ""
+            property var source: tilesTexture
+            property var table: lut
+            property real size: lut.sourceSize.height
+            fragmentShader: "shaders/clip_lut.frag.qsb"
         }
         // what is cut: dimmed
         Rectangle { x: 0; width: Math.max(0, cs.xOf(cs.trimIn) - cs.trackX); height: parent.height; color: Qt.rgba(0, 0, 0, 0.62) }
@@ -155,6 +160,16 @@ Item {
                 objectName: "clipKeyframeMark"
                 x: cs.xOf(modelData) - cs.trackX - 1; y: overview.height - 7; width: 2; height: 6; radius: 1
                 color: Qt.rgba(1, 1, 1, 0.75)
+            }
+        }
+        // the frames edited on their own: a mark on the top edge (their edit is not in the look drawn over the strip)
+        Repeater {
+            model: cs.editedFrames
+            delegate: Rectangle {
+                required property var modelData
+                objectName: "clipEditedFrameMark"
+                x: cs.xOf(modelData) - cs.trackX - 3; y: 2; width: 6; height: 6; radius: 3
+                color: theme.accent; border.color: Qt.rgba(0, 0, 0, 0.5)
             }
         }
     }
@@ -192,6 +207,8 @@ Item {
                     fillMode: Image.PreserveAspectCrop; asynchronous: true
                     source: zt.visible ? cs.frameUrl(cs.timeOf(zt.frame) + 1, Math.round(Math.max(160, cs.zoomTileShown) * 1.5)) : ""
                     opacity: status === Image.Ready ? 1 : 0
+                    layer.enabled: cs.table !== ""
+                    layer.effect: lookEffect
                 }
                 Rectangle { x: 2; width: parent.width - 4; height: cs.tilesH; color: Qt.rgba(0, 0, 0, zt.kept ? 0 : 0.55) }
                 Rectangle {

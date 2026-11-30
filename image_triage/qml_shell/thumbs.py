@@ -92,6 +92,12 @@ class ThumbService(QObject):
             self._edits.stale(path)
             self._edits.peek(path)
 
+    def file_changed(self, path: str) -> None:
+        """A file rewritten in place: its size and time are read again, so its thumbnail is made from the new file."""
+        with self._lock:
+            self._stats.pop(self._norm(path), None)
+        self.ready.emit(path)
+
     @staticmethod
     def size_for(bucket: int) -> QSize:
         return QSize(bucket, max(1, round(bucket * BUCKET_ASPECT)))

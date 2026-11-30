@@ -359,29 +359,64 @@ Item {
                 Stag { active: lib.on; n: 3; Column { width: parent.width
                     SectionLabel { caption: "Folders" }
                     PanelRow { visible: libraryNav.treeStatus !== ""; text: libraryNav.treeStatus; muted: true; interactive: false }
-                    Repeater {
-                        model: libraryNav.treeModel
-                        delegate: PanelRow {
-                            id: fr
-                            objectName: "libraryFolderRow"
-                            required property string folder
-                            required property string title
-                            required property string photos
-                            required property int depth
-                            required property string glyph
-                            required property string arrow
-                            required property bool here
-                            required property bool canOpen
-                            icon: glyph; arrowColumn: true; chevron: fr.arrow; text: title; count: photos; indent: depth * 18; current: here
-                            // the chevron opens or closes the folder in the tree, the rest of the row shows its photos
-                            TapHandler {
-                                onTapped: (point) => { if (tapCount > 1) return; if (fr.canOpen && point.position.x < 8 + fr.indent + 18) libraryNav.toggle(fr.folder); else libraryNav.openFolder(fr.folder) }
-                                onDoubleTapped: (point) => { if (fr.canOpen && point.position.x >= 8 + fr.indent + 18) libraryNav.expand(fr.folder) }
+                    // A folder beside thousands of others (Temp, a camera dump) lists them all here, and a full row for each is a hundred
+                    // thousand items the window draws on every frame, the viewer's too. So only the rows near what the panel shows (a
+                    // screen either side) are made; the rest hold their place, empty and hidden, and are made as they scroll near.
+                    Item {
+                        id: treeRows
+                        objectName: "libraryFolderTree"
+                        width: parent.width
+                        height: treeRepeater.count * 32         // each row at its own place (a Column would close up the hidden ones)
+                        property real nearTop: 0
+                        property real nearBottom: 4000
+                        function measure() {
+                            var top = treeRows.mapToItem(lib.contentItem, 0, 0).y
+                            nearTop = lib.contentY - top - lib.height
+                            nearBottom = lib.contentY - top + 2 * lib.height
+                        }
+                        Component.onCompleted: measure()
+                        onYChanged: measure()
+                        Connections {
+                            target: lib
+                            function onContentYChanged() { treeRows.measure() }
+                            function onHeightChanged() { treeRows.measure() }
+                            function onContentHeightChanged() { treeRows.measure() }
+                        }
+                        Repeater {
+                            id: treeRepeater
+                            model: libraryNav.treeModel
+                            delegate: Loader {
+                                id: slot
+                                required property int index
+                                required property string folder
+                                required property string title
+                                required property string photos
+                                required property int depth
+                                required property string glyph
+                                required property string arrow
+                                required property bool here
+                                required property bool canOpen
+                                y: index * 32; width: treeRows.width; height: 32
+                                active: here || (y + height > treeRows.nearTop && y < treeRows.nearBottom)      // the open folder's row always: it scrolls itself into view
+                                visible: active
+                                sourceComponent: PanelRow {
+                                    id: fr
+                                    objectName: "libraryFolderRow"
+                                    readonly property string folder: slot.folder
+                                    readonly property bool canOpen: slot.canOpen
+                                    width: slot.width
+                                    icon: slot.glyph; arrowColumn: true; chevron: slot.arrow; text: slot.title; count: slot.photos; indent: slot.depth * 18; current: slot.here
+                                    // the chevron opens or closes the folder in the tree, the rest of the row shows its photos
+                                    TapHandler {
+                                        onTapped: (point) => { if (tapCount > 1) return; if (fr.canOpen && point.position.x < 8 + fr.indent + 18) libraryNav.toggle(fr.folder); else libraryNav.openFolder(fr.folder) }
+                                        onDoubleTapped: (point) => { if (fr.canOpen && point.position.x >= 8 + fr.indent + 18) libraryNav.expand(fr.folder) }
+                                    }
+                                    TapHandler { acceptedButtons: Qt.RightButton; onTapped: libMenu.show(fr, fr.folder) }
+                                    Component.onCompleted: if (current) lib.reveal(fr)
+                                    onCurrentChanged: if (current) lib.reveal(fr)
+                                    Accessible.role: Accessible.Button; Accessible.name: slot.title
+                                }
                             }
-                            TapHandler { acceptedButtons: Qt.RightButton; onTapped: libMenu.show(fr, fr.folder) }
-                            Component.onCompleted: if (here) lib.reveal(fr)
-                            onCurrentChanged: if (current) lib.reveal(fr)
-                            Accessible.role: Accessible.Button; Accessible.name: title
                         }
                     } } }
             }

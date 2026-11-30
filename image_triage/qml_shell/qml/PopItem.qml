@@ -11,6 +11,7 @@ Item {
     signal clicked()
     width: parent ? parent.width : 200
     height: 34
+    opacity: enabled ? 1 : 0.4              // a row that cannot be chosen now is shown grayed (its handlers are off with it)
     Rectangle { anchors.fill: parent; radius: 10; color: Qt.alpha(theme.lift, hover.hovered ? 0.08 : 0) }
     Row {
         anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.leftMargin: 10; spacing: 10

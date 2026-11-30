@@ -167,6 +167,9 @@ APP_FREEZE_INCLUDES = (
     "image_triage.video_index",
     "image_triage.video_cut",
     "image_triage.qml_shell.clips",
+    "image_triage.qml_shell.clip_look",          # a clip written with its edits (imported when it is saved)
+    "image_triage.clip_edits",                   # a clip's look and frame edits, kept until they are saved into it
+    "image_triage.clip_lut",                     # the look as a color table, on the video as it plays (imported on use)
     # The vendored editor engine (formerly the separately-packaged cli_editor/photo_terminal). editor_render.py imports it lazily
     # inside a function, so name it explicitly rather than relying on cx_Freeze's static import scan finding it.
     "image_triage.photo_terminal",

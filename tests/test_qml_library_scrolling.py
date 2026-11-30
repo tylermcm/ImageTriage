@@ -240,3 +240,37 @@ def test_drive_wheel_is_independent_and_hands_off_at_the_end(qapp, sidebar):
     drives.setProperty("contentY", drives.property("contentHeight") - drives.height())
     wheel(qapp, window, drives)
     assert scroll.property("contentY") > 0
+
+
+def test_a_huge_folder_tree_makes_only_the_rows_near_view(qapp, sidebar):
+    """A folder among thousands (Temp, a camera dump) lists them all in the tree: only the rows the panel can show soon are made, the
+    rest wait empty, so the window is not drawing a hundred thousand items on every frame (the viewer's too)."""
+    window, context, warnings, tmp_path = sidebar
+    nav = context.contextProperty("libraryNav")
+    nav._dir_rows.set_rows([
+        {"path": f"sample:big{i}", "name": f"Folder {i:05}", "count": "", "depth": 0,
+         "icon": "library", "arrow": "", "current": False, "expandable": False}
+        for i in range(5000)
+    ])
+    pump(qapp, .3)
+
+    def made():
+        rows, pending = [], [window.contentItem()]
+        while pending:
+            candidate = pending.pop()
+            if candidate.objectName() == "libraryFolderRow":
+                rows.append(candidate.property("folder"))
+            pending.extend(candidate.childItems())
+        return rows
+
+    first = made()
+    assert "sample:big0" in first
+    assert 20 < len(first) < 200
+    scroll = item(window, "libraryScroll")
+    tree = item(window, "libraryFolderTree")
+    assert tree.height() == 5000 * 32                       # every folder keeps its place: the scroll range is the whole tree
+    scroll.setProperty("contentY", scroll.property("contentHeight") - scroll.height())
+    pump(qapp, .3)
+    last = made()
+    assert "sample:big4999" in last and "sample:big0" not in last
+    assert len(last) < 200

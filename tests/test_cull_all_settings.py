@@ -378,6 +378,41 @@ def test_the_native_groups_render_with_defaults_reset_and_the_advanced_tier(tmp_
     QTest.qWait(50)
 
 
+def test_a_fine_tune_slider_follows_a_whole_drag_and_sets_its_value_on_release(tmp_path):
+    # Setting a value rebuilds the Fine-tune rows: a slider that set it on every move was destroyed one step into a drag.
+    from test_qml_shell import _load_main, pump
+
+    app = QApplication.instance() or QApplication([])
+    engine, window, warnings = _load_main(app, tmp_path)
+    window.setWidth(1440)
+    window.setHeight(1000)
+    cull = engine.rootContext().contextProperty("cull")
+    cull.openCull()
+    cull.toggleTune()
+    pump(app, 0.8)
+    row = visual_child(window.contentItem(), "cullTune_soft")
+    assert row is not None
+    slider = next(c for c in row.childItems() if c.property("trackW") is not None)
+    scene = row.window()
+    track = slider.property("trackW")
+    y = slider.height() / 2
+    body = visual_child(window.contentItem(), "cullBody")
+    body.setProperty("contentY", max(0, row.mapToItem(body.property("contentItem"), QPointF(0, 0)).y() - 200))     # the row in view
+    pump(app, 0.3)
+    start = slider.mapToScene(QPointF((40 - 20) / 50 * (track - 16) + 8, y)).toPoint()          # the thumb at the measured 40%
+    QTest.mousePress(scene, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    for i in range(1, 11):
+        QTest.mouseMove(scene, slider.mapToScene(QPointF(start.x() - slider.mapToScene(QPointF(0, 0)).x() + i * 9, y)).toPoint(), 15)
+    pump(app, 0.1)
+    assert cull.view["tunes"][2]["raw"] == 40                                                    # nothing set during the drag...
+    shown = int(slider.property("text").rstrip("%"))
+    assert shown >= 50, shown                                                                    # ...but the value it shows followed it
+    QTest.mouseRelease(scene, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, slider.mapToScene(QPointF(start.x() - slider.mapToScene(QPointF(0, 0)).x() + 90, y)).toPoint())
+    pump(app, 0.3)
+    assert next(t for t in cull.view["tunes"] if t["key"] == "soft")["raw"] == shown
+    assert not [w for w in warnings if "ReferenceError" in w or "TypeError" in w or "Required property" in w or "Unable to assign" in w], warnings
+
+
 def test_the_cascade_advanced_controls_render_and_work(tmp_path):
     from test_qml_shell import _load_main, pump
 

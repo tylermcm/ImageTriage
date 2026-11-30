@@ -10,7 +10,10 @@ Item {
     objectName: "quickViewClip"
     property string url: ""
     property var win
-    readonly property bool playing: mp.playbackState === MediaPlayer.PlayingState
+    // paused as it loads, a clip shows no picture in a live window until it plays: it opens playing, silently, and pauses on its
+    // first frame (`priming`; the same as the library's VideoStage.qml)
+    property bool priming: false
+    readonly property bool playing: mp.playbackState === MediaPlayer.PlayingState && !priming
     readonly property real position: mp.position
     readonly property real duration: mp.duration
     readonly property bool ready: mp.mediaStatus === MediaPlayer.LoadedMedia || mp.mediaStatus === MediaPlayer.BufferedMedia
@@ -20,26 +23,40 @@ Item {
     readonly property real frameMs: { var f = mp.metaData.value(MediaMetaData.VideoFrameRate); return f > 0 ? 1000 / f : 1000 / 30 }
     signal shown()
 
-    function toggle() { if (!ready) return; if (playing) mp.pause(); else { if (mp.mediaStatus === MediaPlayer.EndOfMedia) mp.setPosition(0); mp.play() } }
-    function seek(ms) { if (ready) mp.setPosition(Math.max(0, Math.min(mp.duration, Math.round(ms)))) }
-    function step(n) { if (!ready) return; mp.pause(); seek(mp.position + n * frameMs) }
-    function stop() { mp.stop(); mp.source = "" }
+    function endPriming() { if (priming) { priming = false; primeLimit.stop(); mp.pause() } }
+    function toggle() {
+        if (!ready) return
+        if (priming) { priming = false; primeLimit.stop(); if (mp.playbackState !== MediaPlayer.PlayingState) mp.play(); return }   // it plays on, with sound
+        if (playing) mp.pause(); else { if (mp.mediaStatus === MediaPlayer.EndOfMedia) mp.setPosition(0); mp.play() }
+    }
+    function seek(ms) { if (!ready) return; endPriming(); mp.setPosition(Math.max(0, Math.min(mp.duration, Math.round(ms)))) }
+    function step(n) { if (!ready) return; endPriming(); mp.pause(); seek(mp.position + n * frameMs) }
+    function stop() { priming = false; primeLimit.stop(); mp.stop(); mp.source = "" }
     function timecode(ms) {
         ms = Math.max(0, Math.round(ms || 0))
         var m = Math.floor(ms / 60000), s = Math.floor(ms % 60000 / 1000), milli = ms % 1000
         return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s + "." + (milli < 100 ? (milli < 10 ? "00" : "0") : "") + milli
     }
 
-    onUrlChanged: { mp.stop(); mp.source = url }
+    onUrlChanged: { priming = false; mp.stop(); mp.source = url }
     Component.onDestruction: mp.stop()
     MediaPlayer {
         id: mp
         videoOutput: out
-        audioOutput: AudioOutput { id: sound }
+        audioOutput: AudioOutput { id: sound; property bool userMuted: false; muted: userMuted || clip.priming }
         onMediaStatusChanged: {
-            if (mediaStatus === MediaPlayer.LoadedMedia && playbackState === MediaPlayer.StoppedState) pause()      // its first frame, paused
+            if (mediaStatus === MediaPlayer.LoadedMedia && playbackState === MediaPlayer.StoppedState) {      // its first frame, then paused
+                clip.priming = true
+                primeLimit.restart()
+                mp.play()
+            }
             if (clip.ready) clip.shown()
         }
+    }
+    Timer { id: primeLimit; interval: 3000; onTriggered: clip.endPriming() }
+    Connections {
+        target: out.videoSink
+        function onVideoFrameChanged() { if (clip.priming && clip.ready) { clip.endPriming(); mp.setPosition(0) } }   // back to the first frame
     }
     VideoOutput {
         id: out
@@ -91,7 +108,7 @@ Item {
                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                 property bool resume: false
                 function to(x) { clip.seek(Math.max(0, Math.min(1, x / width)) * clip.duration) }
-                onPressed: (m) => { resume = clip.playing; mp.pause(); to(m.x) }
+                onPressed: (m) => { clip.endPriming(); resume = clip.playing; mp.pause(); to(m.x) }
                 onPositionChanged: (m) => { if (pressed) to(m.x) }
                 onReleased: if (resume) mp.play()
             }
@@ -110,11 +127,11 @@ Item {
                 anchors.centerIn: parent; width: 18; height: 16; preferredRendererType: Shape.CurveRenderer
                 ShapePath { strokeWidth: 0; fillColor: clip.win.cFg2; PathSvg { path: "M1 5h4l5-4v14l-5-4H1z" } }
                 ShapePath { strokeWidth: 1.6; strokeColor: clip.win.cFg2; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                    PathSvg { path: sound.muted ? "M12.5 5.5l5 5M17.5 5.5l-5 5" : "M12.5 5a4.5 4.5 0 010 6M14.8 2.8a7.6 7.6 0 010 10.4" } }
+                    PathSvg { path: sound.userMuted ? "M12.5 5.5l5 5M17.5 5.5l-5 5" : "M12.5 5a4.5 4.5 0 010 6M14.8 2.8a7.6 7.6 0 010 10.4" } }
             }
             HoverHandler { id: mh; cursorShape: Qt.PointingHandCursor }
-            TapHandler { onTapped: sound.muted = !sound.muted }
-            Accessible.role: Accessible.Button; Accessible.name: sound.muted ? "Unmute" : "Mute"
+            TapHandler { onTapped: sound.userMuted = !sound.userMuted }
+            Accessible.role: Accessible.Button; Accessible.name: sound.userMuted ? "Unmute" : "Mute"
         }
     }
 }

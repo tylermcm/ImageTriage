@@ -15,6 +15,11 @@ Rectangle {
     // The Light Depth dropper is armed: the next click on the photo picks the depth under it.
     readonly property bool lightDepthPicking: !!model && model.lightDepthEditor.picking
     signal photoFocusRequested()
+    // a video clip's frame is being edited (Viewer.qml): Save… offers the frame as a photo and the clip with its edits
+    property bool videoClip: false
+    property bool clipCanSave: true
+    property bool clipCanSaveFrame: true
+    signal clipSaveRequested(string what)          // "frame", "copy" or "clip"
     property string tool: "Adjust"
     readonly property string displaySource: visible && model ? model.preview : ""
     readonly property color surface: theme.s1
@@ -695,8 +700,22 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter; spacing: 7
             Action { text: "Cancel"; enabled: !!panel.model && !panel.model.saving; onClicked: panel.model.cancel() }
             // Save: a new file with the edits applied (Batch Export for this photo), anywhere; the edit itself is kept as always
-            Action { objectName: "rawSaveCopy"; text: "Save…"; enabled: panel.editable
-                     onClicked: { var path = panel.model.photoPath; panel.model.commit(); UiState.quickOnly = path; UiState.quickExportOpen = true } }
+            // a video clip's frame: Save… is a menu (the frame as a photo, or the clip with its edits), which the viewer carries out
+            Action { id: saveAction; objectName: "rawSaveCopy"; text: "Save…"; enabled: panel.editable
+                     onClicked: {
+                         if (panel.videoClip) { panel.model.commit(); clipSaveMenu.open(); return }
+                         var path = panel.model.photoPath; panel.model.commit(); UiState.quickOnly = path; UiState.quickExportOpen = true
+                     }
+                     Popover {
+                         id: clipSaveMenu; objectName: "rawClipSaveMenu"; placement: 0; minWidth: 210
+                         x: saveAction.width - width
+                         PopItem { objectName: "rawClipSaveFrame"; label: "Save frame as photo"; enabled: panel.clipCanSaveFrame
+                                   onClicked: { clipSaveMenu.close(); panel.clipSaveRequested("frame") } }
+                         PopItem { objectName: "rawClipSaveCopy"; label: "Save clip as copy"; enabled: panel.clipCanSave
+                                   onClicked: { clipSaveMenu.close(); panel.clipSaveRequested("copy") } }
+                         PopItem { objectName: "rawClipSaveInPlace"; label: "Save clip"; enabled: panel.clipCanSave
+                                   onClicked: { clipSaveMenu.close(); panel.clipSaveRequested("clip") } }
+                     } }
             Action { text: "Done"; primary: true; enabled: panel.editable; onClicked: panel.model.done() }
         }
     }

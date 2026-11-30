@@ -460,7 +460,7 @@ def test_a_clip_plays_in_the_quick_viewer_and_the_arrows_go_on_to_the_photos(qap
         assert find_item(win, "quickViewTransport").isVisible()
         assert find_item(win, "quickViewEdit").property("label") == "Trim"
         QTest.keyClick(win, Qt.Key_Space)
-        assert wait_for(qapp, lambda: player.property("playing")), "Space plays a clip"
+        assert wait_for(qapp, lambda: player.property("playing")), ("Space plays a clip", player.property("priming"), player.property("position"))
         QTest.keyClick(win, Qt.Key_P)
         assert wait_for(qapp, lambda: not player.property("playing")), "P pauses"
         scrub = find_item(win, "quickViewScrub")

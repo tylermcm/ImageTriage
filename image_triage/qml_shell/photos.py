@@ -1054,6 +1054,25 @@ class PhotoModel(QAbstractListModel):
         self.countsChanged.emit()
         self._bump()
 
+    def file_changed(self, path: str) -> None:
+        """A file the app rewrote where it was (a clip saved trimmed): its row takes the file's new size and time, so its thumbnail,
+        length and size are read again, without reading the folder again."""
+        import dataclasses
+
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return
+        key = _path_key(path)
+        for row in self._all:
+            record = row.get("record")
+            if _path_key(row["path"]) != key or record is None:
+                continue
+            grew = stat.st_size - record.identity_size
+            row["record"] = dataclasses.replace(record, size=max(0, record.size + grew), modified_ns=max(record.modified_ns, stat.st_mtime_ns),
+                                                primary_size=stat.st_size, primary_modified_ns=stat.st_mtime_ns)
+        self._bump()
+
     def _row_of_path_any(self, path: str) -> bool:
         key = _path_key(path)
         return any(_path_key(r["path"]) == key for r in self._all)

@@ -55,8 +55,10 @@ def collection_models(photos, qapp):
     files = FileActions(photos, toasts, memory=True, parent=qapp)
     pocket_drop = PocketDropModel(photos, memory=True, parent=qapp, collections=collections)
     popout = ViewerHost(photos, NoThumbs(parent=qapp), collections, files=files, cull=cull, toasts=toasts, memory=True, parent=qapp)
+    clips = ClipService(parent=qapp, memory=True)
+    clips.set_editor(popout.rawEditor)                 # as app.py does: a clip's edits are made in the viewer's editor
     return (("gridModel", GridModel(photos, parent=qapp)), ("reference", ReferenceModel(photos, toasts, memory=True, parent=qapp)), ("collections", collections), ("people", PeopleModel(photos, memory=True, parent=qapp)), ("bestOf", BestOfModel(photos, parent=qapp)), ("cull", cull), ("toasts", toasts), ("fileActions", files), ("safeTrash", SafeTrashModel(photos, toasts, files.jobs, memory=True, parent=qapp)), ("ctxMenu", MenuModel(photos, collections, cull, toasts, memory=True, parent=qapp, files=files)),
-            ("pocketDrop", pocket_drop), ("quickExport", QuickExportModel(photos, memory=True, parent=qapp, toasts=toasts, pocket_drop=pocket_drop)), ("clips", ClipService(parent=qapp, memory=True)), ("popout", popout), ("editor", EditorHost(memory=True, parent=qapp)),
+            ("pocketDrop", pocket_drop), ("quickExport", QuickExportModel(photos, memory=True, parent=qapp, toasts=toasts, pocket_drop=pocket_drop)), ("clips", clips), ("popout", popout), ("editor", EditorHost(memory=True, parent=qapp)),
             ("libraryNav", LibraryNavModel(photos, memory=True, parent=qapp)), ("histograms", HistogramService(loader=lambda path: None, parent=qapp)),
             ("inspection", InspectionService(loader=lambda path: None, parent=qapp)), ("captureData", CaptureService(loader=lambda path: None, parent=qapp)), ("aiScores", AiScores(photos, memory=True, parent=qapp)),
             ("uiMemory", UiMemory(memory=True, parent=qapp)), ("nativeScrollCursor", ScrollCursor(parent=qapp)))

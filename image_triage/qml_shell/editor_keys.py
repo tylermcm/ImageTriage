@@ -94,6 +94,10 @@ class EditorSpaceShortcut(QObject):
             raise ctypes.WinError(ctypes.get_last_error())
         self._user32 = user32
 
+    def holding(self) -> bool:
+        """A Space press it took is still down (its release is swallowed too)."""
+        return bool(self._hook) and self._press.held
+
     def stop(self) -> None:
         if self._hook:
             if not self._user32.UnhookWindowsHookEx(self._hook):

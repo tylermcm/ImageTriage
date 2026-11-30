@@ -11,9 +11,10 @@ Item {
     property real value: 0
     property string text
     property string name: ""            // what the slider sets, for a screen reader (the label beside it)
+    property real valueW: 52            // the value column; wider for a value with a word unit ("10 shots")
     signal moved(real value)
     signal committed(real value)
-    width: trackW + 14 + 52; height: 20
+    width: trackW + 14 + valueW; height: 20
     Slider {
         id: s
         x: 0; width: sl.trackW; height: 20; padding: 0
@@ -36,5 +37,5 @@ Item {
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         Accessible.name: sl.name !== "" ? sl.name : sl.text
     }
-    Text { x: sl.trackW + 14; width: 52; height: 20; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; text: sl.text; color: theme.fg2; font.pixelSize: 13 }
+    Text { x: sl.trackW + 14; width: sl.valueW; height: 20; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; text: sl.text; color: theme.fg2; font.pixelSize: 13 }
 }

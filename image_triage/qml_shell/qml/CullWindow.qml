@@ -228,14 +228,19 @@ Backdrop {
                             Card { visible: root.v.tuneOpen; width: parent.width; height: tcol.implicitHeight + 18
                                 Column { id: tcol; x: 14; y: 4; width: parent.width - 28
                                     Repeater { model: root.v.tunes
+                                        // Setting a value rebuilds this list (and so this slider), so a drag only shows its value and sets it on release.
                                         delegate: Item { id: tr; required property var modelData; width: tcol.width; height: Math.max(63, trw.implicitHeight + 22)
+                                            objectName: "cullTune_" + modelData.key
+                                            property real live: modelData.raw
                                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.lineSoft }
                                             Column { id: trw; y: 11; width: parent.width - 268 - 16; spacing: 2
                                                 Text { text: tr.modelData.label; color: theme.fg; font.pixelSize: 13; font.weight: Font.Medium }
                                                 Text { width: parent.width; text: tr.modelData.help; wrapMode: Text.WordWrap; color: theme.fg3; font.pixelSize: 12; lineHeight: 16.8; lineHeightMode: Text.FixedHeight }
                                                 Text { text: (tr.modelData.isDefault ? "Measured value: " : "Changed. Measured value: ") + tr.modelData.def; color: tr.modelData.isDefault ? theme.fg3 : theme.rev; font.pixelSize: 11 } }
-                                            SSlider { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; trackW: 200; from: tr.modelData.min; to: tr.modelData.max; value: tr.modelData.raw; text: tr.modelData.val
-                                                      onMoved: (x) => cull.setVal(tr.modelData.key, Math.round(x)) } } }
+                                            SSlider { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; trackW: 182; valueW: 70; from: tr.modelData.min; to: tr.modelData.max; value: tr.live; name: tr.modelData.label
+                                                      text: tr.modelData.texts[Math.round(tr.live) - tr.modelData.min] ?? tr.modelData.val
+                                                      onMoved: (x) => { tr.live = x }
+                                                      onCommitted: (x) => { if (Math.round(x) !== tr.modelData.raw) cull.setVal(tr.modelData.key, Math.round(x)) } } } }
                                     Item { width: parent.width; height: 48
                                         Text { y: 14; width: parent.width - 190; text: "Measured on two reviewed albums. Review them on your own genres before relying on them."; wrapMode: Text.WordWrap; color: theme.fg3; font.pixelSize: 12; lineHeight: 16.8; lineHeightMode: Text.FixedHeight }
                                         SButton { anchors.right: parent.right; y: 12; text: "Reset to measured values"; h: 28; hpad: 11; radius: 9; onClicked: cull.resetTune() } }

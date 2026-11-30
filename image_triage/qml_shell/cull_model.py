@@ -77,21 +77,35 @@ GROUP_WHY = {"blink": "A blink on the main face", "soft": "Much softer than the 
 # What --mock flags (the mockup's names); other folders are flagged by a hash of the name.
 _MOCK_FLAGS = {"DSC_4207": "clipped", "DSC_4210": "soft", "DSC_4219": "blown_out", "DSC_4226": "blink", "DSC_4236": "duplicate"}
 _STACK_SIZES = (1, 2, 3, 2, 2, 2)
-TUNES = (("split", "Stack split", "A new stack starts when two neighbouring frames differ by this much (out of 64).", 8, 32),
-         ("dup", "Near-duplicate distance", "Frames this close are suggested as duplicates.", 2, 16),
-         ("soft", "Soft below", "Flag a frame whose sharpness is under this share of the sharpest frame in its stack.", 20, 70),
-         ("clip", "Clipped above", "Flag a frame with more than this share of clipped pixels, and more than twice its stack’s cleanest.", 5, 30),
-         ("blown", "Blown out from", "A frame this clipped counts as blown out. A stack of them gets no pick.", 25, 70),
-         ("blink", "Eyes closed from", "Flag a frame when the most closed face scores at or above this.", 40, 90),
-         ("rdist", "Repeat distance", "A frame is a repeat of an earlier shot of the same scene when its hash differs by this much or less (out of 64), whatever the time between them. 0 turns repeats off.", 0, 24),
-         ("ssim", "Same-framing match", "A frame whose structure matches an earlier frame at least this well, after a small shift is undone, is a repeat of it.", 40, 95),
-         ("rwin", "Compare with the last", "How many earlier shots each frame is compared with, in the order they were taken.", 2, 30),
-         ("rounds", "Repeat passes", "How many times the repeat check runs over what the previous run left.", 1, 3))
+# The help lines say what the number means in plain words. The picture-hash distances (split, dup, rdist) are stored as how many of
+# the 64 bits of two pictures' hashes differ, and shown as a percentage of 64: "how different", 0% the same picture, 100% nothing alike.
+_HASH_KEYS = ("split", "dup", "rdist")
+TUNES = (("split", "Stack split", "How different two shots in a row must look before a new stack starts. 0% is the same picture and 100% nothing alike. Lower makes more, smaller stacks.", 8, 32),
+         ("dup", "Near-duplicate distance", "Shots in a stack that differ by this much or less are suggested as duplicates. Lower means only almost identical shots count.", 2, 16),
+         ("soft", "Soft below", "Flag a shot as blurry when it is less than this sharp compared with the sharpest shot in its stack. 50% means half as sharp.", 20, 70),
+         ("clip", "Clipped above", "Flag a shot when more than this percentage of its pixels are pure white or pure black, and it has far more of them than the cleanest shot in its stack.", 5, 30),
+         ("blown", "Blown out from", "A shot with at least this percentage of pure white or pure black pixels counts as blown out. A stack where every shot is blown out gets no pick.", 25, 70),
+         ("blink", "Eyes closed from", "Flag a shot when someone's eyes look at least this closed. 0% is wide open and 100% fully shut. Lower also catches half blinks.", 40, 90),
+         ("rdist", "Repeat distance", "Catches a shot you took again later of the same scene, however much time passed. Shots that differ by this much or less count as repeats. Off turns the check off.", 0, 24),
+         ("ssim", "Same-framing match", "Also counts a shot as a repeat when its layout matches an earlier shot at least this closely, even if the camera moved slightly. 100% is a perfect match.", 40, 95),
+         ("rwin", "Compare with the last", "How many of the shots taken just before it each shot is checked against for repeats. More reaches further back but takes longer.", 2, 30),
+         ("rounds", "Repeat passes", "How many times the repeat check runs. A second pass can find repeats that only show once the first pass has set some shots aside.", 1, 3))
 STAGES = ("Reading capture times and brackets", "Reading previews", "Checking for closed eyes", "Deciding")
 
 
 def _fmt(key: str, v: int) -> str:
-    return f"{v / 100:.2f}" if key == "blink" else (f"{v}%" if key in ("soft", "clip", "blown", "ssim") else str(v))
+    """A slider's value with its unit, short enough for the value column beside the slider."""
+    if key in ("soft", "clip", "blown", "ssim", "blink"):
+        return f"{v}%"
+    if key == "rdist" and v == 0:
+        return "Off"
+    if key in _HASH_KEYS:
+        return f"{round(v * 100 / 64)}%"
+    if key == "rwin":
+        return f"{v} shots"
+    if key == "rounds":
+        return "1 pass" if v == 1 else f"{v} passes"
+    return str(v)
 
 
 class CullModel(QObject):
@@ -410,10 +424,10 @@ class CullModel(QObject):
                "soft": f"Centre sharpness is 31% of the sharpest frame in its stack; frames are flagged below {v['soft']}%. Dimmed, not removed.",
                "clipped": f"14% of its pixels are clipped, against 4% in the cleanest frame of its stack. Flagged above twice that and above {v['clip']}%.",
                "blown_out": f"47% of its pixels are at maximum. From {v['blown']}% a frame counts as blown out.",
-               "duplicate": f"Near-identical to its neighbour: 6 of 64 hash bits differ (suggested from {v['dup']}). The other frame is the more evenly exposed. This is a suggestion, not a rejection."}[reason]
+               "duplicate": f"Near-identical to its neighbor: only 9% different (suggested from {_fmt('dup', v['dup'])} or less). The other frame is the more evenly exposed. This is a suggestion, not a rejection."}[reason]
         rows = {"blink": [("Blink score", "0.82"), ("Flagged from", f"{v['blink'] / 100:.2f}")], "soft": [("Sharpness vs best", "31%"), ("Flagged below", f"{v['soft']}%")],
                 "clipped": [("Clipped pixels", "14%"), ("Cleanest in stack", "4%")], "blown_out": [("Pixels at maximum", "47%"), ("Blown out from", f"{v['blown']}%")],
-                "duplicate": [("Hash distance", "6 of 64"), ("Suggested from", str(v["dup"]))]}[reason]
+                "duplicate": [("How different", "9%"), ("Suggested from", _fmt("dup", v["dup"]))]}[reason]
         return {"why": why, "rows": [{"k": k, "v": x} for k, x in rows]}
 
     def _score_view(self, path: str) -> dict:
@@ -573,7 +587,8 @@ class CullModel(QObject):
             "sensCustom": v != PRESETS[s["sens"]],
             "sensText": SENS_TEXT[s["sens"]] if v == PRESETS[s["sens"]] else f"Custom: your own thresholds, started from {s['sens'].capitalize()}. They are shown in Fine-tune.",
             "tuneOpen": s["tune"], "tuneLabel": "Hide fine-tuning" if s["tune"] else "Fine-tune",
-            "tunes": [{"key": k, "label": lab, "help": h, "min": lo, "max": hi, "raw": v[k], "val": _fmt(k, v[k]),
+            # "texts": the value as shown at every slider position, so a drag shows it before the value is set on release
+            "tunes": [{"key": k, "label": lab, "help": h, "min": lo, "max": hi, "raw": v[k], "val": _fmt(k, v[k]), "texts": [_fmt(k, x) for x in range(lo, hi + 1)],
                        "def": _fmt(k, PRESETS["balanced"][k]), "isDefault": v[k] == PRESETS["balanced"][k]} for k, lab, h, lo, hi in TUNES],
             "advOpen": s["advOpen"], "advanced": cascade_controls.view(s["adv"]), "advChanged": s["adv"] != cascade_controls.defaults(),
             "reviewTop": self._review_top, "reviewTopRev": self._review_top_rev,

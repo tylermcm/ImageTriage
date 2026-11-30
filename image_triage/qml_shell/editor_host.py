@@ -334,7 +334,25 @@ class EditorHost(QObject):
                 self._start_host_jobs()
             else:
                 self._edit_probe.stop()
+            self._sync_space_hook()
             self.stateChanged.emit()
+
+    def _sync_space_hook(self) -> None:
+        """Space from the editor's window comes through a system-wide keyboard hook, which Windows runs on our main thread for every
+        key pressed in any app: while it is on, a busy moment here (a clip being read, say) holds up typing everywhere. So it is on
+        only while the editor is up, and off again once a Space held over its closing is let go."""
+        hook = self._space_shortcut
+        if hook is None:
+            return
+        if self._state in (STARTING, EDITING, CLOSING):
+            try:
+                hook.start()
+            except OSError:
+                LOG.exception("Could not register the hosted editor Space shortcut")
+        elif hook.holding():
+            QTimer.singleShot(150, self._sync_space_hook)
+        else:
+            hook.stop()
 
     # -- the editor's requests to the host ----------------------------------------------------------------------------------
     def _start_host_jobs(self) -> None:
@@ -706,10 +724,7 @@ class EditorHost(QObject):
             self._focus_timer.setInterval(60)
             self._focus_timer.timeout.connect(self._follow_clicks)
             self._focus_timer.start()
-            try:
-                self._space_shortcut.start()
-            except OSError:
-                LOG.exception("Could not register the hosted editor Space shortcut")
+            self._sync_space_hook()             # on only while the editor is up (see _sync_space_hook)
 
     def _focus(self, hwnd: int) -> None:
         focus = getattr(self._mover, "focus", None)

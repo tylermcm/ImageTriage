@@ -216,12 +216,22 @@ class RawEditor(QObject):
     @Slot()
     def commit(self) -> None:
         """Save the open photo's edit in the background (leaving it, closing the viewer, Done, Save, Export do this)."""
-        if self._saves is None or not self._loaded or not self._path or self._saving:
+        if not self._loaded or not self._path or self._saving or self._kept_elsewhere():
+            return
+        if self._saves is None:
             return
         self._keep_draft()                             # on disk until the save lands
         if self._saves.submit(self._path, self._original, self._draft):
             self._submitted.add(self._path)
             self.changed.emit()
+
+    # A file whose edit someone else keeps: ``keep_elsewhere(path, draft)`` returns True for it (a video clip's working frame, whose
+    # settings go with the clip: clips.py). Done and leaving it hand the draft over there instead of rendering and saving a picture.
+    keep_elsewhere = None
+
+    def _kept_elsewhere(self) -> bool:
+        keeper = self.keep_elsewhere
+        return bool(keeper is not None and self._path and keeper(self._path, deepcopy(self._draft)))
 
     photoPath = Property(str, lambda self: self._path, notify=changed)
     # A raw (developed from its sensor data: Edit RAW) or a picture (JPEG, TIFF, PNG ...: the same tools on its pixels, as Camera Raw
@@ -1014,6 +1024,9 @@ class RawEditor(QObject):
     @Slot()
     def done(self) -> None:
         if not self._loaded or self._saving:
+            return
+        if self._kept_elsewhere():
+            self._close(True)
             return
         if self._draft == self._original or self._memory:
             self.cancel()

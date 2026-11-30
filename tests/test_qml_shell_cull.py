@@ -86,7 +86,11 @@ def test_strictness_and_fine_tuning(cull):
     soft = next(t for t in cull.view["tunes"] if t["key"] == "soft")
     assert (soft["raw"], soft["val"], soft["min"], soft["max"]) == (50, "50%", 20, 70)
     cull.setVal("blink", 75)
-    assert next(t for t in cull.view["tunes"] if t["key"] == "blink")["val"] == "0.75"
+    assert next(t for t in cull.view["tunes"] if t["key"] == "blink")["val"] == "75%"
+    vals = {t["key"]: t["val"] for t in cull.view["tunes"]}       # every value says what it is counted in
+    assert vals["split"] == f"{round(cull.view['tunes'][0]['raw'] * 100 / 64)}%" and vals["rwin"].endswith(" shots") and vals["rounds"].endswith(("pass", "passes"))
+    cull.setVal("rdist", 0)
+    assert next(t for t in cull.view["tunes"] if t["key"] == "rdist")["val"] == "Off"
     cull.resetTune()
     assert cull.view["sens"][1]["on"] and next(t for t in cull.view["tunes"] if t["key"] == "soft")["raw"] == 40
 
